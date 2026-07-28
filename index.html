@@ -3,84 +3,191 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Vanishing Point — Raycast Engine</title>
+<title>OREBELT — Deep Core Mining</title>
 <style>
-  :root{ --ink:#dfeeff; --sig:#7fd8e8; }
+  :root{ --ink:#dfeeff; --sig:#7fd8e8; --amber:#ffb347; --hot:#ff6a5a; --ore:#8ef7d8; }
   *{ box-sizing:border-box; margin:0; padding:0; }
-  html,body{ height:100%; background:radial-gradient(120% 80% at 50% -10%,#12151f 0%,#05070a 70%);
+  html,body{ height:100%; background:radial-gradient(120% 80% at 50% -10%,#0a0d18 0%,#03040a 70%);
       color:var(--ink); font-family:'Segoe UI',system-ui,monospace; overflow:hidden; }
   #wrap{ position:fixed; inset:0; display:grid; place-items:center; }
   #frame{ position:relative; width:min(96vw,calc(96vh*16/9)); aspect-ratio:16/9;
-      border-radius:12px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.6),
+      border-radius:12px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.7),
       0 0 0 1px rgba(120,180,220,.08), inset 0 0 0 8px #000; background:#000; }
   canvas#game{ position:absolute; inset:0; width:100%; height:100%;
       image-rendering:pixelated; display:block; }
-  #frame::after{ content:""; position:absolute; inset:0; pointer-events:none;
-      background:radial-gradient(120% 120% at 50% 50%,transparent 58%,rgba(0,0,0,.5) 100%);
-      mix-blend-mode:multiply; }
-  #hud{ position:absolute; left:10px; top:8px; font:11px/1.4 monospace; color:#9fc2d8;
-      text-shadow:0 1px 2px #000; pointer-events:none; opacity:.85; }
-  #hud b{ color:var(--sig); }
-  #cross{ position:absolute; left:50%; top:50%; width:10px; height:10px; transform:translate(-50%,-50%); pointer-events:none; opacity:.5; }
-  #cross::before,#cross::after{ content:""; position:absolute; background:#bfe8f0; }
-  #cross::before{ left:50%; top:0; width:1px; height:100%; transform:translateX(-50%); }
-  #cross::after{ top:50%; left:0; height:1px; width:100%; transform:translateY(-50%); }
-  #mini{ position:absolute; right:10px; top:10px; image-rendering:pixelated;
-      border:1px solid rgba(140,190,220,.25); border-radius:4px; opacity:.8; }
-  #intro{ position:absolute; inset:0; display:grid; place-items:center; text-align:center;
-      background:rgba(4,6,10,.72); backdrop-filter:blur(2px); cursor:pointer; z-index:5; }
-  #intro h1{ font-size:clamp(28px,6vw,64px); letter-spacing:.06em; font-weight:800;
-      background:linear-gradient(180deg,#eaf6ff,#7fb9cf); -webkit-background-clip:text; background-clip:text; color:transparent; }
-  #intro .sig{ color:var(--sig); letter-spacing:.35em; font-size:clamp(11px,2vw,15px); margin-top:6px; text-transform:uppercase; }
-  #intro p{ max-width:46ch; margin:16px auto 0; color:#9fbccd; font-size:13px; line-height:1.6; }
-  #intro .keys{ margin-top:14px; color:#7fa0b4; font:12px/1.9 monospace; }
-  #intro .keys kbd{ background:#141a24; border:1px solid #2a3644; border-bottom-width:2px; border-radius:4px; padding:1px 6px; color:#cfe6ff; }
-  #intro .go{ margin-top:20px; color:var(--sig); font-size:12px; letter-spacing:.2em; animation:pulse 1.6s ease-in-out infinite; }
-  @keyframes pulse{ 0%,100%{opacity:.4} 50%{opacity:1} }
-  /* camera-mode toggle (below the HUD; sits under the intro until dismissed) */
-  #viewToggle{ position:absolute; left:10px; top:44px; z-index:4; pointer-events:auto;
-      font:600 11px/1 monospace; letter-spacing:.14em; color:#cfe6ff; background:rgba(20,26,36,.72);
-      border:1px solid #2a3644; border-bottom-width:2px; border-radius:5px; padding:6px 10px;
+  /* the corner vignette is drawn INTO the framebuffer (see Engine.blit) — as a
+     blended DOM layer it forced a full-page composite every frame and halved fps */
+  /* ---------------- HUD ---------------- */
+  #hud{ position:absolute; inset:0; pointer-events:none; z-index:4;
+      font:11px/1.4 ui-monospace,Menlo,Consolas,monospace; letter-spacing:.02em; }
+  #hud .panel{ background:rgba(6,10,18,.74); border:1px solid rgba(120,190,220,.18);
+      border-radius:5px; padding:6px 8px; }
+  #topL{ position:absolute; left:10px; top:9px; color:#8fb4cc; text-shadow:0 1px 2px #000; }
+  #topL b{ color:var(--sig); letter-spacing:.18em; }
+  #radarBox{ position:absolute; right:10px; top:9px; display:flex; gap:6px; align-items:flex-start; }
+  #radar{ image-rendering:pixelated; border:1px solid rgba(140,190,220,.25); border-radius:4px;
+      background:#04070c; width:132px; height:132px; opacity:.92; }
+  #zbar{ width:12px; height:132px; border:1px solid rgba(140,190,220,.25); border-radius:4px;
+      background:linear-gradient(180deg,#0e1830,#050810); position:relative; }
+  #zpip{ position:absolute; left:-2px; width:14px; height:2px; background:var(--sig); box-shadow:0 0 5px var(--sig); }
+  #zbar span{ position:absolute; right:15px; font-size:8px; color:#8fb4cc; white-space:nowrap;
+      text-shadow:0 1px 2px #000; }
+  #vitals{ position:absolute; left:10px; bottom:10px; width:172px; }
+  .bar{ margin-bottom:4px; }
+  .bar i{ display:block; font-style:normal; font-size:9px; color:#7f9db0; letter-spacing:.16em; }
+  .bar u{ display:block; text-decoration:none; height:6px; border-radius:3px; overflow:hidden;
+      background:rgba(255,255,255,.07); box-shadow:inset 0 0 0 1px rgba(255,255,255,.05); }
+  .bar u b{ display:block; height:100%; width:100%; transition:width .12s linear; }
+  #hullB b{ background:linear-gradient(90deg,#5ce0a0,#9ff5c8); }
+  #fuelB b{ background:linear-gradient(90deg,#ffb347,#ffe0a0); }
+  #enB   b{ background:linear-gradient(90deg,#5ab6ff,#b9e4ff); }
+  #heatB b{ background:linear-gradient(90deg,#ff6a5a,#ffd0a0); }
+  #tools{ position:absolute; left:50%; bottom:10px; transform:translateX(-50%); display:flex; gap:6px; }
+  .chip{ padding:5px 9px; border-radius:5px; border:1px solid rgba(120,190,220,.22);
+      background:rgba(6,10,18,.6); color:#7e9cb0; letter-spacing:.14em; font-size:10px; }
+  .chip b{ color:#c8e6f5; }
+  .chip.on{ color:#04121a; background:var(--amber); border-color:#ffd9a0; box-shadow:0 0 12px rgba(255,179,71,.35); }
+  .chip.on b{ color:#04121a; }
+  .chip.on.laser{ background:var(--sig); border-color:#bff0f8; box-shadow:0 0 12px rgba(127,216,232,.35); }
+  .chip.on.bomb{ background:var(--hot); border-color:#ffb8ae; box-shadow:0 0 12px rgba(255,106,90,.35); }
+  #cargoBox{ position:absolute; right:10px; bottom:10px; width:168px; }
+  #cargoBox .hd{ display:flex; justify-content:space-between; color:#7f9db0; font-size:9px;
+      letter-spacing:.16em; margin-bottom:4px; }
+  #cargoBox .hd b{ color:var(--ore); letter-spacing:.06em; }
+  #manifest div{ display:flex; justify-content:space-between; font-size:10px; color:#a8c6d8; }
+  #manifest div s{ text-decoration:none; }
+  #cred{ margin-top:5px; padding-top:5px; border-top:1px solid rgba(120,190,220,.16);
+      display:flex; justify-content:space-between; color:#ffd98a; font-size:11px; }
+  #target{ position:absolute; left:50%; top:56%; transform:translateX(-50%); text-align:center;
+      color:#a8c6d8; font-size:10px; text-shadow:0 1px 3px #000; white-space:nowrap; opacity:0; transition:opacity .1s; }
+  #target b{ color:var(--ore); }
+  #banner{ position:absolute; left:50%; top:9px; transform:translateX(-50%); text-align:center;
+      color:#9fbccd; font-size:10px; letter-spacing:.1em; }
+  #banner b{ color:var(--amber); }
+  #toast{ position:absolute; left:50%; top:24%; transform:translateX(-50%); text-align:center;
+      color:#eaf6ff; font-size:13px; letter-spacing:.16em; text-shadow:0 2px 8px #000; opacity:0;
+      transition:opacity .25s; pointer-events:none; }
+  #flash{ position:absolute; inset:0; background:#ff5040; opacity:0; pointer-events:none; mix-blend-mode:screen; }
+  /* -------- overlays -------- */
+  .sheet{ position:absolute; inset:0; display:none; place-items:center; text-align:center; z-index:6;
+      background:rgba(3,6,12,.82); backdrop-filter:blur(3px); pointer-events:auto; }
+  .sheet.show{ display:grid; }
+  .sheet h2{ font-size:clamp(18px,3.4vw,30px); letter-spacing:.14em; color:#eaf6ff; font-weight:800; }
+  .sheet .sub{ color:var(--sig); letter-spacing:.3em; font-size:10px; margin-top:5px; text-transform:uppercase; }
+  .sheet .body{ margin:14px auto 0; max-width:min(560px,86vw); font:11px/1.7 ui-monospace,monospace; color:#a8c6d8; }
+  .row{ display:flex; justify-content:space-between; gap:10px; padding:4px 8px; border-radius:4px;
+      border:1px solid rgba(120,190,220,.14); margin-bottom:4px; background:rgba(10,16,26,.6); }
+  .row.k{ color:#cfe6ff; } .row .p{ color:#ffd98a; } .row .lv{ color:var(--ore); }
+  .hint{ margin-top:12px; color:#7fa0b4; font-size:10px; letter-spacing:.16em; }
+  kbd{ background:#141a24; border:1px solid #2a3644; border-bottom-width:2px; border-radius:4px;
+      padding:1px 5px; color:#cfe6ff; font-size:10px; }
+  /* -------- intro -------- */
+  #intro{ position:absolute; inset:0; display:grid; place-items:center; text-align:center; z-index:7;
+      background:radial-gradient(90% 70% at 50% 30%,rgba(10,18,34,.82),rgba(2,4,9,.94)); cursor:pointer; }
+  #intro h1{ font-size:clamp(30px,7vw,72px); letter-spacing:.1em; font-weight:800; line-height:1;
+      background:linear-gradient(180deg,#eaf6ff,#5fb2c9); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  #intro .sig{ color:var(--sig); letter-spacing:.4em; font-size:clamp(9px,1.8vw,13px); margin-top:8px; text-transform:uppercase; }
+  #intro p{ max-width:52ch; margin:16px auto 0; color:#9fbccd; font-size:12px; line-height:1.7; }
+  #intro .keys{ margin-top:14px; color:#7fa0b4; font:10px/1.95 ui-monospace,monospace; }
+  #intro .go{ margin-top:18px; color:var(--sig); font-size:11px; letter-spacing:.28em; animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse{ 0%,100%{opacity:.35} 50%{opacity:1} }
+  #viewToggle{ position:absolute; left:10px; top:48px; z-index:5; pointer-events:auto;
+      font:600 10px/1 ui-monospace,monospace; letter-spacing:.14em; color:#cfe6ff; background:rgba(20,26,36,.72);
+      border:1px solid #2a3644; border-bottom-width:2px; border-radius:5px; padding:5px 9px;
       cursor:pointer; text-transform:uppercase; -webkit-user-select:none; user-select:none; }
   #viewToggle:hover{ border-color:#3a5468; color:#eaf6ff; }
-  #viewToggle:active{ transform:translateY(1px); }
   #viewToggle.on{ color:#08121a; background:var(--sig); border-color:#a7e8f2; }
-  /* mobile twin-stick controls — only shown on touch devices (html.mobile) */
-  #touch{ position:absolute; inset:0; z-index:4; pointer-events:none; display:none; }
+  /* -------- mobile -------- */
+  #touch{ position:absolute; inset:0; z-index:5; pointer-events:none; display:none; }
   .mobile #touch{ display:block; }
-  .stick{ position:absolute; bottom:7%; width:30%; max-width:172px; aspect-ratio:1/1;
+  .stick{ position:absolute; bottom:6%; width:26%; max-width:150px; aspect-ratio:1/1;
       pointer-events:auto; touch-action:none; -webkit-user-select:none; user-select:none; }
-  #moveStick{ left:3.5%; } #lookStick{ right:3.5%; }
+  #moveStick{ left:3%; } #lookStick{ right:3%; }
   .stick .ring{ position:absolute; inset:0; border-radius:50%;
       background:radial-gradient(circle at 50% 45%, rgba(127,216,232,.10), rgba(8,12,18,.34));
       border:1px solid rgba(140,190,220,.28); box-shadow:inset 0 0 22px rgba(0,0,0,.35); }
   .stick .knob{ position:absolute; left:50%; top:50%; width:40%; height:40%; margin:-20% 0 0 -20%;
       border-radius:50%; background:radial-gradient(circle at 40% 34%, #eaf6ff, #6f9fc0 70%, #4d7893);
-      border:1px solid rgba(200,230,255,.55); box-shadow:0 3px 10px rgba(0,0,0,.45);
-      transition:transform .04s linear; }
+      border:1px solid rgba(200,230,255,.55); box-shadow:0 3px 10px rgba(0,0,0,.45); }
+  #tbtns{ position:absolute; right:3%; bottom:36%; display:flex; flex-direction:column; gap:6px; pointer-events:auto; }
+  #tbtns button, #lbtns button{ pointer-events:auto; touch-action:none; font:600 10px/1 ui-monospace,monospace;
+      letter-spacing:.1em; color:#cfe6ff; background:rgba(20,26,36,.75); border:1px solid #2a3644;
+      border-bottom-width:2px; border-radius:6px; padding:9px 11px; -webkit-user-select:none; user-select:none; }
+  #lbtns{ position:absolute; left:3%; bottom:36%; display:flex; flex-direction:column; gap:6px; pointer-events:auto; }
+  #tbtns button:active,#lbtns button:active{ background:var(--sig); color:#04121a; }
 </style>
 </head>
 <body>
 <div id="wrap"><div id="frame">
   <canvas id="game"></canvas>
-  <div id="hud"></div>
-  <div id="cross"></div>
-  <canvas id="mini" width="132" height="132"></canvas>
-  <button id="viewToggle" title="Switch camera — 1st / 3rd person (V)">1ST</button>
+
+  <div id="hud">
+    <div id="topL"><b>OREBELT</b> · <span id="fps">0</span> fps<br><span id="pos"></span></div>
+    <div id="radarBox">
+      <canvas id="radar" width="132" height="132"></canvas>
+      <div id="zbar"><div id="zpip" style="top:60px"></div><span id="zlab" style="top:56px"></span></div>
+    </div>
+    <div id="banner"></div>
+    <div id="target"></div>
+    <div id="toast"></div>
+    <div id="vitals" class="panel">
+      <div class="bar" id="hullB"><i>HULL</i><u><b style="width:100%"></b></u></div>
+      <div class="bar" id="fuelB"><i>FUEL</i><u><b style="width:100%"></b></u></div>
+      <div class="bar" id="enB"><i>CAP</i><u><b style="width:100%"></b></u></div>
+      <div class="bar" id="heatB"><i>HEAT</i><u><b style="width:0%"></b></u></div>
+    </div>
+    <div id="tools">
+      <div class="chip on" id="chip1">1 <b>DRILL</b></div>
+      <div class="chip laser" id="chip2">2 <b>LASER</b></div>
+      <div class="chip bomb" id="chip3">3 <b>BOMB</b> <span id="bombN">×4</span></div>
+    </div>
+    <div id="cargoBox" class="panel">
+      <div class="hd"><span>CARGO</span><b id="cargoN">0 / 60</b></div>
+      <div id="manifest"></div>
+      <div id="cred"><span>CREDITS</span><b id="credN">0</b></div>
+    </div>
+    <div id="flash"></div>
+  </div>
+
+  <button id="viewToggle" title="Camera — 1st / 3rd person (V)">1ST</button>
+
   <div id="touch">
     <div id="moveStick" class="stick"><span class="ring"></span><span class="knob"></span></div>
     <div id="lookStick" class="stick"><span class="ring"></span><span class="knob"></span></div>
+    <div id="lbtns"><button id="btnUp">▲ UP</button><button id="btnDn">▼ DN</button></div>
+    <div id="tbtns"><button id="btnFire">FIRE</button><button id="btnTool">TOOL</button><button id="btnDock">DOCK</button></div>
   </div>
+
+  <div id="dock" class="sheet"><div>
+    <h2>ORBITAL REFINERY “PALLAS”</h2>
+    <div class="sub">Docking clamps engaged</div>
+    <div class="body" id="dockBody"></div>
+    <div class="hint"><kbd>1</kbd>–<kbd>6</kbd> buy upgrade · <kbd>T</kbd> undock</div>
+  </div></div>
+
+  <div id="dead" class="sheet"><div>
+    <h2 style="color:#ff8878">HULL BREACH</h2>
+    <div class="sub">Escape pod recovered</div>
+    <div class="body" id="deadBody"></div>
+    <div class="hint"><kbd>R</kbd> respawn at the refinery</div>
+  </div></div>
+
   <div id="intro"><div>
-    <h1>VANISHING POINT</h1>
-    <div class="sig">Height-Field Raycast Engine</div>
-    <p>A multi-level world raycast in real time: climb staircases into higher halls, drop through sunken corridors, jump, and crane the camera all the way up to an open sky. A gallery of hand-built polygon assets — now with organic, curved pieces (boulders, trees, a lathe-turned amphora, a toadstool and a fountain) beside the blocky ones — and a monumental walk-through Roman temple under the stars.</p>
+    <h1>OREBELT</h1>
+    <div class="sig">Deep Core Mining</div>
+    <p>You fly a one-seat mining rig through a live asteroid belt. Real rock, real
+    volume — drill a tunnel and fly down it, melt a shaft with the cutting laser, or
+    lob a charge and blow a crater clean through. The good ore is never on the
+    surface; the shiny stones sit deep in the core. Fill the hold, dock at the
+    refinery, sell, upgrade, go deeper.</p>
     <div class="keys">
-      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Space</kbd> jump ·
-      <kbd>←</kbd><kbd>→</kbd> turn · <kbd>↑</kbd><kbd>↓</kbd>/<kbd>Mouse</kbd> look ·
-      <kbd>Q</kbd><kbd>E</kbd> roll · <kbd>R</kbd> reset · <kbd>Shift</kbd> run · <kbd>M</kbd> map · <kbd>V</kbd> 1st/3rd view
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> thrust · <kbd>Space</kbd>/<kbd>C</kbd> up · down ·
+      <kbd>Shift</kbd> boost · <kbd>Mouse</kbd>/<kbd>←→↑↓</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> roll<br>
+      <kbd>LMB</kbd>/<kbd>F</kbd> fire tool · <kbd>1</kbd> drill · <kbd>2</kbd> laser · <kbd>3</kbd> bomb ·
+      <kbd>Wheel</kbd> cycle · <kbd>T</kbd> dock<br>
+      <kbd>X</kbd> dampeners · <kbd>V</kbd> chase cam · <kbd>M</kbd> radar · <kbd>R</kbd> level out
     </div>
-    <div class="go">CLICK TO ENTER</div>
+    <div class="go">CLICK TO LAUNCH</div>
   </div></div>
 </div></div>
 
@@ -89,139 +196,256 @@
 "use strict";
 
 // ============================================================================
-//  Vanishing Point — HEIGHT-FIELD Raycast Engine
-//  Every map cell has a floor height F and a ceiling height C (SKY = open air).
-//  Walls, stairs, ramps, columns and sunken floors are all just floor-height
-//  steps. Per column we march the grid near→far, casting each cell's floor and
-//  ceiling (Mode-7) and drawing a textured riser wall wherever the floor rises.
-//  Then Z-buffered billboards, depth-sorted 3D polygon meshes, and depth fog.
-//  Pixels: Uint32Array over ImageData → 0xAABBGGRR (little-endian).
+//  OREBELT — a mining sim on the Vanishing Point height-field raycast engine.
+//
+//  The engine is unchanged in spirit: every map cell still has a floor F and a
+//  ceiling C, and per screen column we march the grid near→far painting floors,
+//  ceilings and riser walls. What is new is the ROCK MODEL. A cell is a column
+//  of solid rock capped at RT (the rock top), with at most one carved-out void
+//  [F,C] inside it. C = SKY means that void reaches open space, so the column
+//  reads as an open surface (a plain rock face, or a pit you blew into it).
+//  C < SKY means the void is a roofed tunnel with rock still sitting over it.
+//
+//      rock: (-inf, F)  ∪  (C, RT]          void: [F, C]  ∪  (RT, +inf)
+//
+//  That one extra array (RT) is what lets you fly over a rock AND bore through
+//  it. Roofed cells render as their tunnel only while the ray is inside the
+//  rock; seen from outside they render as solid stone with a dark cave mouth
+//  punched in the face — which is exactly what a mine entrance looks like.
 // ============================================================================
 
 const TEX = 64;
-const FOG = [26, 33, 50];      // night-blue haze (distance fades to sky-ish, not black)
-const SKY = 1000;              // ceiling sentinel: open to the sky
-const WALL = 6;               // floor height of a solid wall (short enough to see sky above)
-const EYE_OFF = 0.55;         // eye height above the feet
-const STEP_UP = 0.36;         // max walkable step
-const GRAV = 15, JUMP = 5.4;  // jump physics
+const SKY   = 1000;          // ceiling sentinel: open to space
+const VOIDF = -42;           // the dark dust plane far below the belt
+const NOROCK= -9999;         // RT value for a cell with no rock at all
+const GW=96, GH=96;          // belt sector size, in cells
+const FOG = [9, 12, 24];     // deep-space haze the distance fades into
+const FOGD = 0.016;          // fog density outside …
+const FOGIN = 3.0;           // … multiplied by this inside rock (headlamp falloff)
+const EYE_OFF = 0.0;         // the eye IS the ship
+const RES_W=400, RES_H=225;
+const PITCH_MAX = RES_H*1.12;
 
-// ---- procedural textures ---------------------------------------------------
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+// Depth fog is evaluated once per PIXEL, so the exp() goes in a table. Same idea
+// drives the sky panorama below: anything transcendental gets baked up front.
+const FOG_N=1600;
+const FOGLUT=(()=>{ const t=new Float32Array(FOG_N);
+  for(let i=0;i<FOG_N;i++) t[i]=Math.exp(-i*0.25*FOGD); return t; })();
+const fogF=d=>{ const i=d*4|0; return i<=0?1:i>=FOG_N?0:FOGLUT[i]; };
+
+// ---- baked sky panorama (azimuth × elevation), stars added live on top ------
+const SKY_AZ=512, SKY_EL=256;
+const SKYPAN=new Uint32Array(SKY_AZ*SKY_EL);
+(function bakeSky(){
+  for(let a=0;a<SKY_AZ;a++){
+    const af=a/SKY_AZ;
+    for(let e=0;e<SKY_EL;e++){
+      const t=e/(SKY_EL-1);
+      const band=1-Math.abs(t-0.5)*2;
+      let r=2+4*band, g=3+5*band, b=7+13*band;
+      const n1=Math.exp(-Math.pow((af-0.17)*9.5,2))*Math.exp(-Math.pow((t-0.44)*7.0,2));
+      const n2=Math.exp(-Math.pow((af-0.63)*7.0,2))*Math.exp(-Math.pow((t-0.56)*6.0,2));
+      r+=n1*44+n2*8; g+=n1*13+n2*26; b+=n1*62+n2*50;
+      const sa=0.86, se=0.31;                                     // the local star
+      const da=Math.min(Math.abs(af-sa),1-Math.abs(af-sa)), de=t-se;
+      const d2=da*da*2600+de*de*1150;
+      if(d2<1){ const k=Math.pow(1-d2,1.1); r=lerp(r,255,k); g=lerp(g,247,k); b=lerp(b,222,k); }
+      else if(d2<7){ const k=Math.pow(1-(d2-1)/6,3)*0.4; r=lerp(r,255,k); g=lerp(g,220,k); b=lerp(b,156,k); }
+      SKYPAN[a*SKY_EL+e]=0xFF000000|((b>255?255:b|0)<<16)|((g>255?255:g|0)<<8)|(r>255?255:r|0);
+    }
+  }
+})();
+
+// ---- cheap deterministic value noise (veins, crags, tunnel wander) ---------
+function hash2(ix,iy){ let h=(ix|0)*374761393+(iy|0)*668265263; h=(h^(h>>13))*1274126177; h^=h>>16; return (h>>>0)/4294967296; }
+function noise2(x,y){
+  const ix=Math.floor(x), iy=Math.floor(y), fx=x-ix, fy=y-iy;
+  const u=fx*fx*(3-2*fx), v=fy*fy*(3-2*fy);
+  const a=hash2(ix,iy), b=hash2(ix+1,iy), c=hash2(ix,iy+1), d=hash2(ix+1,iy+1);
+  return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+}
+function fbm(x,y){ return 0.55*noise2(x,y)+0.28*noise2(x*2.13,y*2.13)+0.17*noise2(x*4.31,y*4.31); }
+
+// ============================================================================
+//  PROCEDURAL TEXTURES
+// ============================================================================
 function makeTexture(draw){
   const c=document.createElement("canvas"); c.width=TEX; c.height=TEX;
   const g=c.getContext("2d"); draw(g,TEX);
   return { width:TEX, height:TEX, data:g.getImageData(0,0,TEX,TEX).data };
 }
-const rnd=(a,b)=>a+Math.random()*(b-a);
-
-function texBrick(base,mortar,accent){
+// Bare rock. One texel is ~1/64 of a metre and you press your nose right into it
+// while drilling, so the detail has to be GRAINY rather than smooth — per-texel
+// noise first, small pits second, and only a couple of soft craters on top.
+function texRock(base, dark, light){
   return makeTexture((g,N)=>{
-    g.fillStyle=`rgb(${mortar})`; g.fillRect(0,0,N,N);
-    const rows=4,bh=N/rows;
-    for(let r=0;r<rows;r++){ const off=(r%2)?bh:0;
-      for(let bx=-1;bx<4;bx++){ const x=bx*bh+off+1.5,y=r*bh+1.5,w=bh-3,h=bh-3,v=rnd(-16,16);
-        g.fillStyle=`rgb(${base[0]+v},${base[1]+v},${base[2]+v})`; g.fillRect(x,y,w,h);
-        for(let s=0;s<8;s++){ g.fillStyle=`rgba(0,0,0,${rnd(0.04,0.15)})`; g.fillRect(x+rnd(0,w),y+rnd(0,h),rnd(1,3),rnd(1,4)); }
-        if(Math.random()<0.2){ g.fillStyle=`rgba(${accent[0]},${accent[1]},${accent[2]},${rnd(0.15,0.4)})`; g.fillRect(x+rnd(0,w*0.6),y+rnd(0,h*0.6),rnd(2,5),rnd(2,5)); }
+    const img=g.createImageData(N,N), d=img.data;
+    for(let y=0;y<N;y++) for(let x=0;x<N;x++){
+      const i=(y*N+x)*4;
+      const n=(fbm(x*0.34,y*0.34)-0.5)*2 + (hash2(x*7+1,y*13+3)-0.5)*0.55;  // grain
+      const k=1+n*0.42;
+      d[i]=clamp(base[0]*k,0,255); d[i+1]=clamp(base[1]*k,0,255);
+      d[i+2]=clamp(base[2]*k,0,255); d[i+3]=255;
+    }
+    g.putImageData(img,0,0);
+    for(let i=0;i<90;i++){                                   // small pits
+      const x=rnd(0,N),y=rnd(0,N),s=rnd(1,3.2);
+      g.fillStyle=`rgba(${dark[0]},${dark[1]},${dark[2]},${rnd(.25,.6)})`;
+      g.fillRect(x,y,s,s);
+      g.fillStyle=`rgba(${light[0]},${light[1]},${light[2]},${rnd(.12,.3)})`;
+      g.fillRect(x,y-1,s,1);                                 // sunlit lip
+    }
+    for(let i=0;i<3;i++){                                    // a few real craters
+      const x=rnd(6,N-6),y=rnd(6,N-6),r=rnd(4,8);
+      const gr=g.createRadialGradient(x,y-r*0.2,1,x,y,r);
+      gr.addColorStop(0,`rgba(${dark[0]},${dark[1]},${dark[2]},.7)`);
+      gr.addColorStop(.8,`rgba(${dark[0]},${dark[1]},${dark[2]},.18)`);
+      gr.addColorStop(1,`rgba(${light[0]},${light[1]},${light[2]},.3)`);
+      g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill();
+    }
+    g.lineWidth=1;                                           // fractures
+    for(let i=0;i<8;i++){
+      g.strokeStyle=`rgba(${dark[0]},${dark[1]},${dark[2]},${rnd(.35,.7)})`;
+      g.beginPath(); let x=rnd(0,N),y=rnd(0,N); g.moveTo(x,y);
+      for(let s=0;s<9;s++){ x+=rnd(-8,8); y+=rnd(-8,8); g.lineTo(x,y);} g.stroke();
+    }
+    for(let i=0;i<130;i++){ g.fillStyle=`rgba(${light[0]},${light[1]},${light[2]},${rnd(.06,.26)})`;
+      g.fillRect(rnd(0,N),rnd(0,N),1,1); }
+  });
+}
+// ore-bearing rock: the same stone shot through with a bright crystalline vein
+function texOre(base, dark, ore){
+  const rock=texRock(base,dark,[base[0]+30,base[1]+30,base[2]+30]);
+  return makeTexture((g,N)=>{
+    const id=new ImageData(new Uint8ClampedArray(rock.data),N,N); g.putImageData(id,0,0);
+    g.globalCompositeOperation="lighter";
+    for(let v=0;v<3;v++){                       // 3 branching veins
+      let x=rnd(0,N), y=rnd(0,N), a=rnd(0,6.28);
+      for(let s=0;s<26;s++){
+        a+=rnd(-.6,.6); x+=Math.cos(a)*2.6; y+=Math.sin(a)*2.6;
+        const r=rnd(1.4,3.2);
+        const gr=g.createRadialGradient(x,y,0,x,y,r*2.1);
+        gr.addColorStop(0,`rgba(${ore[0]},${ore[1]},${ore[2]},.95)`);
+        gr.addColorStop(.5,`rgba(${ore[0]*.7|0},${ore[1]*.7|0},${ore[2]*.7|0},.45)`);
+        gr.addColorStop(1,"rgba(0,0,0,0)");
+        g.fillStyle=gr; g.beginPath(); g.arc(x,y,r*2.1,0,7); g.fill();
       }
     }
-  });
-}
-function texFloorTiles(base,grout){
-  return makeTexture((g,N)=>{
-    g.fillStyle=`rgb(${grout})`; g.fillRect(0,0,N,N);
-    for(let gy=0;gy<4;gy++)for(let gx=0;gx<4;gx++){ const x=gx*16+rnd(1,3),y=gy*16+rnd(1,3),s=16-rnd(3,6),v=rnd(-14,14);
-      g.fillStyle=`rgb(${base[0]+v},${base[1]+v},${base[2]+v})`;
-      g.beginPath(); g.moveTo(x+2,y); g.lineTo(x+s,y+1); g.lineTo(x+s-1,y+s); g.lineTo(x,y+s-2); g.closePath(); g.fill();
-      g.fillStyle=`rgba(120,150,160,${rnd(0.03,0.09)})`; g.fillRect(x+2,y+1,rnd(2,5),1);
+    for(let i=0;i<26;i++){                       // sparkling crystal grains
+      const x=rnd(0,N),y=rnd(0,N),s=rnd(1,2.4);
+      g.fillStyle=`rgba(${Math.min(255,ore[0]+60)},${Math.min(255,ore[1]+60)},${Math.min(255,ore[2]+60)},.9)`;
+      g.fillRect(x,y,s,s);
     }
+    g.globalCompositeOperation="source-over";
   });
 }
-function texCeiling(base){
+// the dust plane far below: near-black with a faint nebula wash and stray stars
+function texVoid(){
   return makeTexture((g,N)=>{
-    g.fillStyle=`rgb(${base})`; g.fillRect(0,0,N,N);
-    for(let i=0;i<70;i++){ g.fillStyle=`rgba(0,0,0,${rnd(0.05,0.18)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(1,3),rnd(1,3)); }
-    g.strokeStyle="rgba(30,38,44,0.9)"; g.lineWidth=6; g.beginPath(); g.moveTo(0,20); g.lineTo(N,20); g.stroke();
-    for(let x=6;x<N;x+=14){ g.fillStyle="rgba(140,160,168,0.4)"; g.fillRect(x,44,2,2); }
+    g.fillStyle="#05070e"; g.fillRect(0,0,N,N);
+    for(let i=0;i<5;i++){ const x=rnd(0,N),y=rnd(0,N),r=rnd(10,26);
+      const gr=g.createRadialGradient(x,y,0,x,y,r);
+      gr.addColorStop(0,`rgba(${rnd(30,70)|0},${rnd(24,54)|0},${rnd(70,120)|0},.35)`);
+      gr.addColorStop(1,"rgba(0,0,0,0)"); g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); }
+    for(let i=0;i<26;i++){ const s=rnd(120,220)|0; g.fillStyle=`rgba(${s},${s},${255},${rnd(.2,.7)})`;
+      g.fillRect(rnd(0,N),rnd(0,N),1,1); }
   });
 }
-// marble — pale stone with faint veins (temple floor / steps)
-function texMarble(){
+// tunnel roof: dark, damp-looking stone
+function texCeil(){
   return makeTexture((g,N)=>{
-    g.fillStyle="#d9d6cc"; g.fillRect(0,0,N,N);
-    for(let i=0;i<40;i++){ g.fillStyle=`rgba(190,186,175,${rnd(0.1,0.3)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(2,10),rnd(1,2)); }
-    g.strokeStyle="rgba(150,148,140,0.35)"; g.lineWidth=1;
-    for(let i=0;i<5;i++){ g.beginPath(); let x=rnd(0,N),y=0; g.moveTo(x,y); for(;y<N;y+=6){ x+=rnd(-5,5); g.lineTo(x,y);} g.stroke(); }
-    g.fillStyle="rgba(0,0,0,0.06)"; for(let x=0;x<N;x+=16){ g.fillRect(x,0,1,N); }
+    g.fillStyle="#1a1d24"; g.fillRect(0,0,N,N);
+    for(let i=0;i<180;i++){ const v=rnd(-10,22)|0; g.fillStyle=`rgb(${26+v},${29+v},${36+v})`;
+      g.fillRect(rnd(0,N),rnd(0,N),rnd(1,5),rnd(1,3)); }
+    for(let i=0;i<60;i++){ g.fillStyle=`rgba(0,0,0,${rnd(.15,.4)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(2,7),rnd(2,5)); }
   });
 }
-// fluted marble column
-function texColumn(){
+// station plating
+function texHull(){
   return makeTexture((g,N)=>{
-    const flutes=7, fw=N/flutes;
-    for(let i=0;i<flutes;i++){ const t=i/flutes;
-      const lg=g.createLinearGradient(i*fw,0,(i+1)*fw,0);
-      lg.addColorStop(0,"#b9b6ac"); lg.addColorStop(0.5,"#eeece2"); lg.addColorStop(1,"#b9b6ac");
-      g.fillStyle=lg; g.fillRect(i*fw,0,fw+1,N);
-      g.fillStyle="rgba(60,58,52,0.5)"; g.fillRect((i+1)*fw-0.5,0,1,N);
-    }
-    for(let i=0;i<12;i++){ g.fillStyle=`rgba(120,116,108,${rnd(0.05,0.15)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(2,6),1); }
+    g.fillStyle="#6a7686"; g.fillRect(0,0,N,N);
+    for(let y=0;y<4;y++)for(let x=0;x<4;x++){ const v=rnd(-16,14)|0;
+      g.fillStyle=`rgb(${106+v},${118+v},${134+v})`; g.fillRect(x*16+1,y*16+1,14,14); }
+    g.fillStyle="rgba(255,190,90,.55)"; g.fillRect(0,30,N,3);
+    for(let i=0;i<24;i++){ g.fillStyle=`rgba(0,0,0,${rnd(.1,.3)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(1,4),1); }
   });
 }
-// flagstone courtyard
-function texStone(){
+// small glowing pickups
+function sprGem(col){
   return makeTexture((g,N)=>{
-    g.fillStyle="#6f7570"; g.fillRect(0,0,N,N);
-    for(let gy=0;gy<3;gy++)for(let gx=0;gx<3;gx++){ const s=Math.floor(N/3),x=gx*s+1,y=gy*s+1,v=rnd(-18,10);
-      g.fillStyle=`rgb(${118+v},${122+v},${116+v})`; g.fillRect(x,y,s-2,s-2);
-      for(let k=0;k<6;k++){ g.fillStyle=`rgba(0,0,0,${rnd(0.05,0.14)})`; g.fillRect(x+rnd(0,s),y+rnd(0,s),rnd(1,3),rnd(1,3)); }
-    }
+    g.clearRect(0,0,N,N); const cx=N/2, cy=N/2;
+    const gr=g.createRadialGradient(cx,cy,1,cx,cy,22);
+    gr.addColorStop(0,`rgba(255,255,255,.95)`);
+    gr.addColorStop(.28,`rgba(${col[0]},${col[1]},${col[2]},.85)`);
+    gr.addColorStop(1,`rgba(${col[0]},${col[1]},${col[2]},0)`);
+    g.fillStyle=gr; g.beginPath(); g.arc(cx,cy,22,0,7); g.fill();
+    g.fillStyle=`rgb(${Math.min(255,col[0]+70)},${Math.min(255,col[1]+70)},${Math.min(255,col[2]+70)})`;
+    g.beginPath(); g.moveTo(cx,cy-11); g.lineTo(cx+7,cy-2); g.lineTo(cx+4,cy+11);
+    g.lineTo(cx-4,cy+11); g.lineTo(cx-7,cy-2); g.closePath(); g.fill();
+    g.fillStyle="rgba(255,255,255,.75)"; g.beginPath();
+    g.moveTo(cx,cy-11); g.lineTo(cx+3,cy-1); g.lineTo(cx-2,cy+4); g.closePath(); g.fill();
   });
 }
-// still water — deep blue with pale ripple highlights (organic-wave displaced)
-function texWater(){
-  return makeTexture((g,N)=>{
-    const lg=g.createLinearGradient(0,0,0,N);
-    lg.addColorStop(0,"#1a3550"); lg.addColorStop(1,"#0f2438"); g.fillStyle=lg; g.fillRect(0,0,N,N);
-    for(let i=0;i<26;i++){ g.strokeStyle=`rgba(150,195,225,${rnd(0.05,0.16)})`; g.lineWidth=1;
-      g.beginPath(); let x=0,y=rnd(0,N); g.moveTo(x,y); for(;x<N;x+=6){ y+=rnd(-2,2); g.lineTo(x,y);} g.stroke(); }
-    for(let i=0;i<20;i++){ g.fillStyle=`rgba(200,225,245,${rnd(0.08,0.2)})`; g.fillRect(rnd(0,N),rnd(0,N),rnd(1,3),1); }
-  });
-}
-// glowing brazier sprite (transparent bg)
-function sprBrazier(){
+function sprPuff(){
   return makeTexture((g,N)=>{
     g.clearRect(0,0,N,N);
-    g.fillStyle="#3a3630"; g.fillRect(N/2-3,40,6,20); g.fillRect(N/2-10,58,20,4);   // stand
-    g.fillStyle="#55504a"; g.beginPath(); g.moveTo(N/2-12,40); g.lineTo(N/2+12,40); g.lineTo(N/2+8,50); g.lineTo(N/2-8,50); g.closePath(); g.fill();
-    const gr=g.createRadialGradient(N/2,32,1,N/2,32,20);
-    gr.addColorStop(0,"rgba(255,246,200,1)"); gr.addColorStop(0.45,"rgba(255,170,60,0.95)"); gr.addColorStop(1,"rgba(255,110,30,0)");
-    g.fillStyle=gr; g.beginPath(); g.arc(N/2,32,20,0,7); g.fill();
-    g.fillStyle="rgba(255,235,150,1)"; g.beginPath(); g.moveTo(N/2,14); g.quadraticCurveTo(N/2+8,30,N/2,40); g.quadraticCurveTo(N/2-8,30,N/2,14); g.fill();
+    for(let i=0;i<7;i++){ const x=rnd(18,46),y=rnd(18,46),r=rnd(8,17);
+      const gr=g.createRadialGradient(x,y,0,x,y,r);
+      gr.addColorStop(0,"rgba(255,240,205,.75)"); gr.addColorStop(.45,"rgba(255,150,60,.42)");
+      gr.addColorStop(1,"rgba(90,50,30,0)"); g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); }
+  });
+}
+function sprSpark(col){
+  return makeTexture((g,N)=>{
+    g.clearRect(0,0,N,N); const gr=g.createRadialGradient(N/2,N/2,0,N/2,N/2,16);
+    gr.addColorStop(0,"rgba(255,255,255,.9)");
+    gr.addColorStop(.4,`rgba(${col[0]},${col[1]},${col[2]},.6)`);
+    gr.addColorStop(1,`rgba(${col[0]},${col[1]},${col[2]},0)`);
+    g.fillStyle=gr; g.beginPath(); g.arc(N/2,N/2,16,0,7); g.fill();
   });
 }
 
-// texture table (index → texture). 0 brick,1 brick2,2 column,3 marble
+// ---- ore table -------------------------------------------------------------
+const ORES = [
+  { name:"FERRITE",  col:[206,142,86],  price:5,   hard:1.00 },
+  { name:"COBALT",   col:[96,168,244],  price:13,  hard:1.08 },
+  { name:"PLATINUM", col:[228,236,248], price:32,  hard:1.18 },
+  { name:"IRIDIUM",  col:[186,120,250], price:70,  hard:1.30 },
+  { name:"KYBERITE", col:[110,250,214], price:158, hard:1.45 },
+];
+
+// wall/floor texture ids: 0-2 plain rock kinds, 3 station, 4..8 ore-bearing rock
+const ROCKS = [
+  { n:"S-TYPE",  base:[148,138,126], dark:[70,64,58],  light:[202,194,180], hard:1.0 },
+  { n:"C-TYPE",  base:[94,91,98],    dark:[40,39,45],  light:[146,143,152], hard:1.25 },
+  { n:"M-TYPE",  base:[122,136,156], dark:[52,60,74],  light:[192,206,226], hard:1.55 },
+];
 const TEXTURES = {
-  wall:  [ texBrick([56,74,60],[22,28,24],[90,220,150]),
-           texBrick([70,80,96],[26,30,38],[120,190,230]),
-           texColumn(),
-           texMarble() ],
-  floor: [ texFloorTiles([46,54,52],[18,22,22]),   // 0 sewer cobble
-           texMarble(),                            // 1 marble
-           texStone(),                             // 2 courtyard flagstone
-           texWater() ],                           // 3 water (organic-wave displaced)
-  ceil:  texCeiling([26,30,36]),
+  wall:[ texRock(ROCKS[0].base,ROCKS[0].dark,ROCKS[0].light),
+         texRock(ROCKS[1].base,ROCKS[1].dark,ROCKS[1].light),
+         texRock(ROCKS[2].base,ROCKS[2].dark,ROCKS[2].light),
+         texHull(),
+         ...ORES.map((o,i)=>texOre(ROCKS[i%3].base,ROCKS[i%3].dark,o.col)) ],
+  floor:[ texVoid(),
+          texRock(ROCKS[0].base,ROCKS[0].dark,ROCKS[0].light),
+          texRock(ROCKS[1].base,ROCKS[1].dark,ROCKS[1].light),
+          texRock(ROCKS[2].base,ROCKS[2].dark,ROCKS[2].light) ],
+  ceil: texCeil(),
 };
+const SPR = { gem:ORES.map(o=>sprGem(o.col)), puff:sprPuff(),
+              spark:sprSpark([255,190,110]), zap:sprSpark([150,240,255]) };
 
 // ============================================================================
-//  3D MESH primitives + assets
+//  MESH PRIMITIVES  (unchanged library — spheres, blobs, lathes, tubes)
 // ============================================================================
 function eulerMat(x,y,z){
   const cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);
   return [cy*cz,-cy*sz,sy, cx*sz+sx*sy*cz,cx*cz-sx*sy*sz,-sx*cy, sx*sz-cx*sy*cz,sx*cz+cx*sy*sz,cx*cy];
 }
-// axis-aligned box centred at (cx,cy,cz) with sizes; cols = 6 face colours or 1
 function box(cx,cy,cz,sx,sy,sz,cols){
   const hx=sx/2,hy=sy/2,hz=sz/2;
   const v=[[cx-hx,cy-hy,cz-hz],[cx+hx,cy-hy,cz-hz],[cx+hx,cy+hy,cz-hz],[cx-hx,cy+hy,cz-hz],
@@ -231,7 +455,6 @@ function box(cx,cy,cz,sx,sy,sz,cols){
             {i:[3,7,6,2],c:C[3]},{i:[0,4,7,3],c:C[4]},{i:[1,2,6,5],c:C[5]} ];
   return {v,f};
 }
-// merge sub-parts into one {verts,faces}
 function merge(parts){
   const verts=[], faces=[];
   for(const p of parts){ const off=verts.length;
@@ -240,51 +463,34 @@ function merge(parts){
   }
   return {verts,faces};
 }
+// Accepts either a merged mesh {verts,faces} or a single raw primitive {v,f}.
 function makeMesh(build, opt){
-  const m=build(); return Object.assign({ verts:m.verts, faces:m.faces, pos:[0,0,0],
-    scale:1, rot:[0,0,0], spin:[0,0,0], wire:null, cull:true }, opt);
+  const m=(typeof build==="function")?build():build;
+  const verts=m.verts||m.v, faces=m.faces||m.f;
+  return Object.assign({ verts, faces, pos:[0,0,0], scale:1, rot:[0,0,0],
+    spin:[0,0,0], cull:true, glow:false, cullR:2 }, opt);
 }
-
-// ============================================================================
-//  ORGANIC PRIMITIVES  —  curved, many-sided meshes in the same {v,f} format
-//  as box(), so they drop straight into merge(). Everything else in the gallery
-//  is axis-aligned boxes; these add spheres, tubes, cones, surfaces of
-//  revolution (lathe) and noise-warped blobs so assets can have real curves.
-//  Faces still wind for OUTWARD normals (the renderer back-face culls), so each
-//  builder finishes by re-orienting its faces outward — no hand-winding needed.
-// ============================================================================
-// a tiny per-face colour jitter so a curved surface reads as many facets, not
-// one flat sheet of colour. Runs once at build time (assets are static).
 function jitCol(col,jit){ if(!jit) return [col[0],col[1],col[2]];
   const k=1+rnd(-jit,jit); const cl=v=>v<0?0:v>255?255:v;
   return [cl(col[0]*k),cl(col[1]*k),cl(col[2]*k)]; }
-// face normal from its first three verts (same convention the renderer uses)
 function faceNormal(v,idx){ const a=v[idx[0]],b=v[idx[1]],c=v[idx[2]];
   return [ (b[1]-a[1])*(c[2]-a[2])-(b[2]-a[2])*(c[1]-a[1]),
            (b[2]-a[2])*(c[0]-a[0])-(b[0]-a[0])*(c[2]-a[2]),
            (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]) ]; }
 function faceCentroid(v,idx){ let x=0,y=0,z=0; for(const k of idx){ x+=v[k][0];y+=v[k][1];z+=v[k][2]; }
   const n=idx.length; return [x/n,y/n,z/n]; }
-// flip any face whose normal points toward the centre — works for shapes that
-// are star-convex about (cx,cy,cz): spheres, blobs.
 function orient(part,cx,cy,cz){ for(const f of part.f){ const n=faceNormal(part.v,f.i),g=faceCentroid(part.v,f.i);
   if(n[0]*(g[0]-cx)+n[1]*(g[1]-cy)+n[2]*(g[2]-cz)<0) f.i.reverse(); } return part; }
-// radial orient for surfaces of revolution about the vertical axis at (cx,cy):
-// side faces must point AWAY from the axis; near-horizontal caps fall back to
-// the up/down test. Robust even for necks and overhanging lips (undercuts).
 function orientRadial(part,cx,cy,cz){ for(const f of part.f){ const n=faceNormal(part.v,f.i),g=faceCentroid(part.v,f.i);
   let d=n[0]*(g[0]-cx)+n[1]*(g[1]-cy); if(Math.abs(d)<1e-6) d=n[2]*(g[2]-cz);
   if(d<0) f.i.reverse(); } return part; }
-
-// UV sphere / ellipsoid — poles on the vertical (z) axis. seg = longitudes,
-// rings = latitudes. Poles are single shared verts so the mesh stays watertight.
 function sphere(cx,cy,cz, rx,ry,rz, seg,rings, col,jit){ jit=jit||0;
-  const v=[[cx,cy,cz+rz]];                              // 0 = top pole
-  const ring=(ri,si)=> 1+(ri-1)*seg+((si%seg+seg)%seg); // vert index on latitude ri (1..rings-1)
+  const v=[[cx,cy,cz+rz]];
+  const ring=(ri,si)=> 1+(ri-1)*seg+((si%seg+seg)%seg);
   for(let ri=1; ri<rings; ri++){ const th=Math.PI*ri/rings, zc=Math.cos(th), sr=Math.sin(th);
     for(let si=0; si<seg; si++){ const ph=2*Math.PI*si/seg;
       v.push([cx+Math.cos(ph)*sr*rx, cy+Math.sin(ph)*sr*ry, cz+zc*rz]); } }
-  const south=v.length; v.push([cx,cy,cz-rz]);          // bottom pole
+  const south=v.length; v.push([cx,cy,cz-rz]);
   const f=[];
   for(let si=0; si<seg; si++) f.push({i:[0,ring(1,si),ring(1,si+1)], c:jitCol(col,jit)});
   for(let ri=1; ri<rings-1; ri++) for(let si=0; si<seg; si++)
@@ -292,19 +498,14 @@ function sphere(cx,cy,cz, rx,ry,rz, seg,rings, col,jit){ jit=jit||0;
   for(let si=0; si<seg; si++) f.push({i:[south,ring(rings-1,si+1),ring(rings-1,si)], c:jitCol(col,jit)});
   return orient({v,f},cx,cy,cz);
 }
-// noise-warped sphere → a rock / boulder / leafy canopy. amp = how lumpy.
-function blob(cx,cy,cz, r, seg,rings, col, amp,jit){
-  const s=sphere(cx,cy,cz, r,r,r, seg,rings, col,jit);
+function blob(cx,cy,cz, r, seg,rings, col, amp,jit, ph){
+  const s=sphere(cx,cy,cz, r,r,r, seg,rings, col,jit); ph=ph||0;
   for(const p of s.v){ const dx=p[0]-cx,dy=p[1]-cy,dz=p[2]-cz, d=Math.hypot(dx,dy,dz)||1;
     const nx=dx/d,ny=dy/d,nz=dz/d;
-    const n=Math.sin(nx*3.1+ny*1.7)*Math.cos(nz*2.3+nx*1.1)+0.5*Math.sin(ny*5.2+nz*2.9);   // smooth pseudo-noise
+    const n=Math.sin(nx*3.1+ny*1.7+ph)*Math.cos(nz*2.3+nx*1.1-ph)+0.5*Math.sin(ny*5.2+nz*2.9+ph);
     const rr=d*(1+amp*n); p[0]=cx+nx*rr; p[1]=cy+ny*rr; p[2]=cz+nz*rr; }
   return orient(s,cx,cy,cz);
 }
-// surface of revolution — revolve a 2D profile [[r,z],...] (bottom→top) about the
-// vertical axis through (cx,cy). r≈0 becomes a pole vertex. This one primitive
-// gives tubes, cones, domes, vases, mushroom caps and basins. capBottom/capTop
-// close open ends (e.g. a vase mouth or a flat foot) in an optional capCol.
 function lathe(cx,cy,cz, profile, seg, col, opt){ opt=opt||{}; const jit=opt.jit||0;
   const v=[], f=[], R=[];
   for(const [r,z] of profile){
@@ -323,8 +524,6 @@ function lathe(cx,cy,cz, profile, seg, col, opt){ opt=opt||{}; const jit=opt.jit
     const Rr=R[L].ring; for(let si=0;si<seg;si++) f.push({i:[c1,Rr[W(si)],Rr[W(si+1)]], c:jitCol(opt.capCol||col,jit)}); }
   return orientRadial({v,f},cx,cy,cz);
 }
-// tube / cone / barrel about z. rBot→rTop over height h, centred at cz. bulge>0
-// fattens the middle (barrel). Thin wrappers over lathe() for readable assets.
 function cylinder(cx,cy,cz, rBot,rTop, h, seg, col, opt){ opt=opt||{};
   const z0=-h/2, prof=[];
   if(rBot<1e-5) prof.push([0,z0]); else prof.push([rBot,z0]);
@@ -333,318 +532,328 @@ function cylinder(cx,cy,cz, rBot,rTop, h, seg, col, opt){ opt=opt||{};
     if(bulge) r*=1+bulge*Math.sin(Math.PI*t); prof.push([r,z]); }
   return lathe(cx,cy,cz, prof, seg, col, opt);
 }
-// dome / hemisphere (rounded roof, cap) — quarter-circle profile, seated at cz.
 function dome(cx,cy,cz, r, height, seg, rings, col, opt){ opt=opt||{}; const prof=[];
   for(let i=0;i<=rings;i++){ const a=(Math.PI/2)*(i/rings); prof.push([Math.cos(a)*r, Math.sin(a)*height]); }
   return lathe(cx,cy,cz, prof, seg, col, Object.assign({capBottom:true},opt));
 }
-// clamp any geometry poking below z (a clean flat base so an asset rests ON the
-// floor instead of sinking through it — floors have no depth test vs meshes).
-function flattenBase(m,z){ z=z||0; for(const p of m.verts) if(p[2]<z) p[2]=z; return m; }
-
-// ---- gallery assets --------------------------------------------------------
-// classical statue on a plinth (stone greys)
-function assetStatue(){
-  const s1=[150,148,140], s2=[126,124,116], stone=[176,174,166];
-  return merge([
-    box(0,0,-0.9,1.1,1.1,0.4,[s2,s2,s2,s2,s2,s2]),      // plinth base
-    box(0,0,-0.62,0.9,0.9,0.2,s1),                       // plinth top
-    box(0,0,0.05,0.42,0.3,1.1,stone),                    // torso
-    box(0,0,0.72,0.34,0.34,0.34,stone),                  // head
-    box(-0.34,0,0.2,0.16,0.16,0.7,s1),                   // arm L
-    box(0.34,0.05,0.15,0.16,0.16,0.62,s1),               // arm R
-    box(-0.13,0,-0.5,0.18,0.2,0.65,stone),               // leg L
-    box(0.13,0,-0.5,0.18,0.2,0.65,stone),                // leg R
-  ]);
-}
-// a clean low-poly car — solid body, cabin flush on top, wheels tucked at the
-// corners. Origin at the wheel contact plane (z=0 sits on the floor).
-function assetCar(){
-  const body=[202,68,58], bodyD=[158,50,44], belt=[120,32,30], cab=[70,84,116], glass=[158,208,228],
-        tyre=[24,24,28], hub=[205,205,215], light=[255,240,190], tail=[220,60,54], grille=[38,38,44];
-  const parts=[
-    box(0, 0, 0.34, 2.0, 0.9, 0.34, [bodyD,bodyD,body,body,bodyD,bodyD]),     // main body
-    box(0, 0, 0.51, 2.02, 0.92, 0.05, belt),                                  // belt line
-    box(-0.15, 0, 0.64, 1.05, 0.78, 0.3, [glass,glass,glass,cab,glass,glass]),// cabin (glass sides+ends)
-    box(-0.15, 0, 0.80, 1.08, 0.82, 0.05, cab),                               // roof
-    box(0.99, 0, 0.32, 0.05, 0.66, 0.22, grille),                             // grille
-    box(0.99, 0.28, 0.36, 0.05, 0.16, 0.12, light),                           // headlights
-    box(0.99, -0.28, 0.36, 0.05, 0.16, 0.12, light),
-    box(-0.99, 0.3, 0.38, 0.05, 0.14, 0.1, tail),                             // tail lights
-    box(-0.99, -0.3, 0.38, 0.05, 0.14, 0.1, tail),
-  ];
-  for(const wx of [0.66,-0.66]) for(const wy of [0.45,-0.45]){
-    parts.push(box(wx, wy, 0.2, 0.52, 0.2, 0.4, tyre));                        // tyre (peeks below body)
-    parts.push(box(wx, wy+(wy>0?0.09:-0.09), 0.2, 0.54, 0.04, 0.18, hub));     // hubcap facing out
-  }
-  return merge(parts);
-}
-// an ornate table with a vase
-function assetTable(){
-  const wood=[120,78,42], woodD=[92,58,30], gold=[210,170,70], vase=[70,150,170], vaseD=[52,120,140];
-  const parts=[ box(0,0,0.5,1.3,0.9,0.12,[woodD,woodD,wood,wood,woodD,woodD]) ];
-  for(const lx of [0.55,-0.55]) for(const ly of [0.35,-0.35]) parts.push(box(lx,ly,0.22,0.12,0.12,0.56,woodD));
-  parts.push(box(0,0,0.66,0.34,0.34,0.22,vaseD));    // vase base
-  parts.push(box(0,0,0.9,0.26,0.26,0.3,vase));        // vase body
-  parts.push(box(0,0,1.08,0.3,0.3,0.14,gold));        // gold rim (thicker, no sliver)
-  return merge(parts);
+// rigid transforms on a raw {v,f} part, so z-axis primitives can point anywhere
+function rotPart(part,ax,ay,az){ const R=eulerMat(ax,ay,az);
+  part.v=part.v.map(([x,y,z])=>[R[0]*x+R[1]*y+R[2]*z, R[3]*x+R[4]*y+R[5]*z, R[6]*x+R[7]*y+R[8]*z]); return part; }
+function movePart(part,dx,dy,dz){ part.v=part.v.map(([x,y,z])=>[x+dx,y+dy,z+dz]); return part; }
+// a tube running along +x from x0 to x1 (the ship is built nose-forward on +x)
+function tubeX(x0,x1, r0,r1, seg,col,opt){
+  const c=cylinder(0,0,0, r0,r1, x1-x0, seg, col, opt);
+  rotPart(c,0,Math.PI/2,0);            // z axis → x axis
+  return movePart(c,(x0+x1)/2,0,0);
 }
 
-// ---- ORGANIC gallery assets (curved, many-poly — built from the primitives
-//      above instead of boxes). Each rests with its base at local z≈0. ---------
-// a mossy boulder: one big lump + two smaller ones, flat-bottomed on the ground
-function assetBoulder(){
-  const g1=[128,131,124], g2=[104,109,102], g3=[147,148,140];
-  return flattenBase(merge([
-    blob(0, 0, 0.60, 0.72, 12,8, g1, 0.17, 0.05),
-    blob(0.56, 0.30, 0.30, 0.36, 10,6, g2, 0.22, 0.06),
-    blob(-0.50,-0.36, 0.27, 0.33, 10,6, g3, 0.22, 0.06),
-  ]), 0.02);
-}
-// a low-poly tree: tapered trunk (tube) + three overlapping leaf blobs
-function assetTree(){
-  const bark=[96,64,38], leaf=[70,120,54], leaf2=[92,140,66], leaf3=[54,102,44];
-  return flattenBase(merge([
-    cylinder(0,0,0.72, 0.17,0.11, 1.44, 8, bark, {capBottom:false, capTop:false, jit:0.06}),
-    blob(0,   0,    1.78, 0.62, 12,8, leaf,  0.16, 0.07),
-    blob(0.36,0.22, 1.50, 0.42, 10,6, leaf2, 0.19, 0.08),
-    blob(-0.32,-0.26,1.55,0.44, 10,6, leaf3, 0.19, 0.08),
-  ]), 0);
-}
-// a rounded shrub: a huddle of small leaf blobs
-function assetShrub(){
-  const a=[64,112,50], b=[86,134,64], c=[52,96,44];
-  return flattenBase(merge([
-    blob(0,    0,    0.36, 0.42, 10,6, a, 0.20, 0.08),
-    blob(0.34, 0.12, 0.30, 0.30, 9,6,  b, 0.24, 0.08),
-    blob(-0.30,0.06, 0.32, 0.32, 9,6,  c, 0.24, 0.08),
-    blob(0.06,-0.32, 0.28, 0.29, 9,6,  b, 0.24, 0.08),
-  ]), 0);
-}
-// a classical amphora — a lathe-turned vessel with a pointed foot, swelling
-// belly, narrow neck and flared rim, plus two curved handles.
-function assetAmphora(){
-  const clay=[178,96,58], clayD=[140,70,42], dark=[46,28,20];
-  // profile [radius, z] from the pointed base up to the flared mouth
-  const prof=[[0,0],[0.10,0.05],[0.20,0.14],[0.30,0.34],[0.35,0.54],[0.33,0.70],
-              [0.25,0.84],[0.15,0.97],[0.12,1.09],[0.13,1.20],[0.18,1.30],[0.15,1.37]];
-  const parts=[ lathe(0,0,0, prof, 16, clay, {capTop:true, capCol:dark, jit:0.05}) ];
-  // two handles, shoulder → neck, on ±y (slim tubes, tilted inward at the top)
+// ============================================================================
+//  ASSETS — the mining rig, the refinery, drifting rocks, ordnance
+// ============================================================================
+// One-seat mining rig: stubby, armoured, drill on the nose. Local +x = forward,
+// +z = up. Kept short so it clears a bored tunnel.
+function assetShip(){
+  const hull=[128,138,154], hullD=[74,82,96], trim=[236,150,58], glass=[130,228,240],
+        steel=[176,184,198], dark=[40,45,56], red=[240,78,66], grn=[92,240,146];
+  const p=[];
+  p.push(tubeX(-0.95,0.45, 0.34,0.30, 10, hull, {jit:.05,bulge:.12}));       // fuselage
+  p.push(tubeX(0.45,0.80, 0.30,0.17, 10, steel, {jit:.05}));                  // nose collar
+  p.push(tubeX(0.80,0.94, 0.20,0.20, 10, dark, {jit:.04}));                   // drill housing
+  p.push(tubeX(0.94,1.42, 0.155,0.015, 8, trim, {jit:.07}));                  // DRILL BIT
+  p.push(tubeX(1.02,1.10, 0.19,0.19, 8, steel));                              // bit collars
+  p.push(tubeX(1.18,1.24, 0.13,0.13, 8, steel));
+  p.push(dome(0.16,0,0.20, 0.26,0.24, 12,5, glass, {jit:.03}));               // canopy
+  p.push(movePart(dome(0,0,0, 0.30,0.10, 12,3, hullD),0.16,0,0.16));          // canopy ring
   for(const sy of [1,-1]){
-    parts.push(cylinder(0.0, sy*0.30, 0.83, 0.045,0.045, 0.16, 6, clayD, {jit:0.04, capBottom:false, capTop:false}));
-    parts.push(cylinder(0.02,sy*0.22, 1.00, 0.045,0.045, 0.18, 6, clayD, {jit:0.04, capBottom:false, capTop:false}));
-    parts.push(sphere(0.0, sy*0.30, 0.92, 0.07,0.07,0.07, 6,4, clayD, 0.04)); // elbow joint
+    p.push(movePart(tubeX(-0.72,0.16, 0.155,0.155, 8, hullD, {jit:.05}),0,sy*0.40,-0.06)); // ore pods
+    p.push(box(-0.28,sy*0.24,-0.02, 0.62,0.26,0.07, hullD));                  // pylons
+    p.push(movePart(tubeX(-1.14,-0.86, 0.13,0.20, 8, dark, {jit:.05}),0,sy*0.22,-0.02));   // engine bells
+    p.push(sphere(-0.70,sy*0.44,0.14, 0.05,0.05,0.05, 6,4, sy>0?grn:red, 0)); // nav lights
   }
-  return merge(parts);
+  p.push(box(-0.30,0,0.34, 0.5,0.07,0.30, hullD));                            // dorsal fin
+  p.push(box(0.55,0,-0.22, 0.34,0.12,0.10, dark));                            // laser emitter
+  p.push(tubeX(0.66,0.86, 0.055,0.03, 6, [120,240,255]));
+  p.push(box(-0.55,0,-0.30, 0.5,0.5,0.10, hullD));                            // belly cargo hatch
+  return merge(p);
 }
-// a toadstool mushroom — cream stem + domed red cap with pale spots + dark gills
-function assetMushroom(){
-  const stem=[228,222,205], stemD=[196,190,172], capC=[196,58,52], gill=[120,96,84], spot=[240,236,224];
-  const parts=[
-    lathe(0,0,0, [[0.14,0],[0.13,0.08],[0.10,0.34],[0.12,0.46],[0.16,0.5]], 12, stem, {capBottom:true, capCol:stemD, jit:0.03}),
-    lathe(0,0,0.5, [[0.05,-0.02],[0.30,0.0],[0.42,0.04],[0.40,0.10]], 16, gill, {jit:0.02}),  // underside/gills
-    dome(0,0,0.5, 0.42, 0.34, 16,6, capC, {jit:0.05}),                                         // red cap
-  ];
-  for(let i=0;i<5;i++){ const a=i/5*6.283+0.6, r=rnd(0.1,0.28);
-    parts.push(sphere(Math.cos(a)*r, Math.sin(a)*r, 0.5+0.30-r*0.55, 0.05,0.05,0.02, 6,4, spot, 0)); }
-  return merge(parts);
+// Orbital refinery: hub, ringed docking collar, panels, beacons.
+function assetStation(){
+  const hull=[142,152,168], hullD=[86,94,108], dark=[44,50,60],
+        panel=[42,80,140], panelE=[86,140,220], lamp=[255,206,120];
+  const p=[];
+  p.push(lathe(0,0,-1.6, [[1.5,0],[2.1,0.5],[2.2,2.2],[1.7,3.0],[0.9,3.4]], 10, hull, {capBottom:true,jit:.04}));
+  p.push(cylinder(0,0,1.9, 0.75,0.55, 1.2, 8, hullD, {jit:.04}));
+  p.push(dome(0,0,2.5, 0.6,0.5, 8,3, [130,220,236], {jit:.03}));              // control blister
+  // docking ring (a lathed torus — the profile goes out and back)
+  p.push(lathe(0,0,0.2, [[2.7,0],[3.15,0.34],[3.55,0],[3.15,-0.34],[2.7,0]], 12, hullD, {jit:.04}));
+  for(let i=0;i<6;i++){ const a=i/6*6.2832;                                   // spokes
+    const b=box(0,0,0, 1.5,0.16,0.16, hull); rotPart(b,0,0,a);
+    p.push(movePart(b, Math.cos(a)*2.1, Math.sin(a)*2.1, 0.2)); }
+  for(const sy of [1,-1]){                                                     // solar wings
+    p.push(box(0, sy*4.6, 1.4, 1.0,4.0,0.08, [panel,panel,panelE,panelE,panel,panel]));
+    p.push(box(0, sy*2.6, 1.4, 0.14,1.2,0.14, hullD));
+  }
+  p.push(cylinder(0,0,3.9, 0.06,0.06, 1.4, 5, hullD));                        // antenna
+  p.push(sphere(0,0,4.7, 0.14,0.14,0.14, 6,4, lamp, 0));
+  for(let i=0;i<6;i++){ const a=i/6*6.2832;
+    p.push(sphere(Math.cos(a)*3.15, Math.sin(a)*3.15, 0.52, 0.11,0.11,0.11, 5,3, lamp, 0)); }
+  return merge(p);
 }
-// a two-tier fountain — lathe basins on a turned pedestal, capped with an orb.
-// pure curves, no straight edges: the clearest contrast to the blocky gallery.
-function assetFountain(){
-  const stone=[196,192,178], stoneD=[158,154,140], water=[70,150,180];
-  return merge([
-    lathe(0,0,0,    [[0.62,0],[0.66,0.06],[0.66,0.20],[0.50,0.24],[0.30,0.22]], 20, stone, {capBottom:true, jit:0.03}), // lower basin
-    lathe(0,0,0.10, [[0.44,0],[0.10,0.02]], 20, water, {jit:0.02}),        // water in lower basin
-    cylinder(0,0,0.44, 0.16,0.12, 0.44, 12, stoneD, {bulge:0.35, jit:0.03}),                                            // turned pedestal
-    lathe(0,0,0.64, [[0.34,0],[0.36,0.05],[0.34,0.16],[0.22,0.18],[0.12,0.16]], 18, stone, {capBottom:true, jit:0.03}), // upper basin
-    lathe(0,0,0.70, [[0.22,0],[0.06,0.02]], 18, water, {jit:0.02}),        // water in upper basin
-    sphere(0,0,0.92, 0.12,0.12,0.14, 12,7, water, 0.03),                   // orb finial
-  ]);
-}
-// rotate a box part's verts around a pivot (px, pz) about the Y axis — a fore/aft
-// swing (legs/arms) or a nod (head). Applied in the avatar's LOCAL frame so the
-// engine's yaw (rot.z = angle) still comes out correct.
-function swingY(part, px, pz, ang){
-  const c=Math.cos(ang), s=Math.sin(ang);
-  part.v=part.v.map(([x,y,z])=>{ const dx=x-px, dz=z-pz; return [px+dx*c+dz*s, y, pz-dx*s+dz*c]; });
-  return part;
-}
-// the player avatar — a sewer-diver (air-tank on the back −x, visor on the front
-// +x), REBUILT each frame with a walk cycle. phase = stride angle, amt∈[0,1] =
-// how much it's walking (vs idle breathing), nod = head tilt (from look pitch).
-function buildAvatar(phase, amt, nod, t){
-  const suit=[54,86,120], suitD=[38,62,90], hood=[210,216,224], visor=[120,205,214],
-        tank=[150,158,168], strap=[40,44,52], fin=[30,40,54];
-  const sw=Math.sin(phase)*0.5*amt;                 // leg swing (rad)
-  const asw=Math.sin(phase)*0.42*amt;               // arm swing (opposite the legs)
-  const bob=Math.abs(Math.sin(phase))*0.05*amt + Math.sin((t||0)*2)*0.012*(1-amt);  // step bob / idle breath
-  const nk=0.9+bob;                                  // neck-pivot z
-  const parts=[
-    box(0,0,0.66+bob,0.5,0.34,0.66,[suitD,suitD,suit,suit,suitD,suit]),   // torso
-    box(-0.26,0,0.7+bob,0.2,0.36,0.54,tank),                             // air-tank
-    box(-0.26,0.13,0.7+bob,0.22,0.05,0.56,strap), box(-0.26,-0.13,0.7+bob,0.22,0.05,0.56,strap),
-  ];
-  parts.push(swingY(box(0,0,1.06+bob,0.34,0.32,0.32,hood),0,nk,nod));       // head — nods
-  parts.push(swingY(box(0.17,0,1.04+bob,0.05,0.22,0.16,visor),0,nk,nod));   // visor
-  parts.push(swingY(box(0.06,0.2,0.62+bob,0.14,0.14,0.5,suitD),0,0.86+bob,-asw));  // arms — swing
-  parts.push(swingY(box(0.06,-0.2,0.62+bob,0.14,0.14,0.5,suitD),0,0.86+bob,asw));
-  parts.push(swingY(box(0,0.11,0.2,0.18,0.16,0.48,suitD),0,0.44,sw));       // legs — swing (around hips)
-  parts.push(swingY(box(0.06,0.11,0.03,0.34,0.16,0.08,fin),0,0.44,sw));     // + fins follow
-  parts.push(swingY(box(0,-0.11,0.2,0.18,0.16,0.48,suitD),0,0.44,-sw));
-  parts.push(swingY(box(0.06,-0.11,0.03,0.34,0.16,0.08,fin),0,0.44,-sw));
-  return merge(parts);
+// a drifting rock — a lumpy blob, one per floater
+function assetDrift(r,col,seed){ return blob(0,0,0, r, 8,5, col, 0.26, 0.09, seed); }
+function assetBomb(){
+  const shell=[52,58,68], band=[240,80,66], led=[255,220,120];
+  return merge([ sphere(0,0,0,0.17,0.17,0.17, 8,5, shell, 0.05),
+                 lathe(0,0,0,[[0.175,-0.03],[0.19,0],[0.175,0.03]],10,band),
+                 sphere(0,0,0.17,0.05,0.05,0.05, 6,4, led,0) ]);
 }
 
 // ============================================================================
-//  WORLD — height field (F=floor, C=ceiling), plus per-cell wall/floor texture
+//  WORLD — the belt sector
 // ============================================================================
-const GW=52, GH=52;
-const F  = Array.from({length:GH},()=>new Float32Array(GW).fill(WALL));   // solid by default
-const C  = Array.from({length:GH},()=>new Float32Array(GW).fill(WALL));
-const WT = Array.from({length:GH},()=>new Uint8Array(GW).fill(0));        // wall tex id
-const FT = Array.from({length:GH},()=>new Uint8Array(GW).fill(0));        // floor tex id
+const F  = Array.from({length:GH},()=>new Float32Array(GW).fill(VOIDF));   // void floor
+const C  = Array.from({length:GH},()=>new Float32Array(GW).fill(SKY));     // open to space
+const RT = Array.from({length:GH},()=>new Float32Array(GW).fill(NOROCK));  // rock top
+const WT = Array.from({length:GH},()=>new Uint8Array(GW));                 // wall tex id
+const FT = Array.from({length:GH},()=>new Uint8Array(GW));                 // floor tex id
+const ORE= Array.from({length:GH},()=>new Uint8Array(GW));                 // 0 none, else ORES idx+1
+const RICH=Array.from({length:GH},()=>new Uint8Array(GW));                 // vein richness 0..255
+const HRD= Array.from({length:GH},()=>new Uint8Array(GW).fill(100));       // hardness ×100
 
-function carve(x0,y0,x1,y1, f, c, ft, wt){
-  for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
-    if(x<0||y<0||x>=GW||y>=GH) continue;
-    F[y][x]=f; C[y][x]=c; if(ft!==undefined) FT[y][x]=ft; if(wt!==undefined) WT[y][x]=wt;
-  }
+const meshes=[], sprites=[], drifts=[], asteroids=[];
+let worldDirty=true;
+
+const STATION={ x:GW*0.5, y:GH*0.30, z:11.0, r:3.6, spin:0 };
+
+// ---- rock queries ----------------------------------------------------------
+function rockAt(x,y,z){
+  const cx=x|0, cy=y|0;
+  if(cx<0||cy<0||cx>=GW||cy>=GH) return false;
+  const f=F[cy][cx], c=C[cy][cx];
+  if(z<f) return true;                       // below the floor is always stone
+  if(c>=SKY) return false;                   // open column: everything above F is space
+  if(z<=c) return false;                     // inside the carved tunnel
+  return z<RT[cy][cx];                       // the roof shell, up to the rock top
 }
-function setCell(x,y,f,c,ft,wt){ if(x<0||y<0||x>=GW||y>=GH)return; F[y][x]=f;C[y][x]=c; if(ft!==undefined)FT[y][x]=ft; if(wt!==undefined)WT[y][x]=wt; }
+function hitsRock(x,y,z,r){
+  if(rockAt(x,y,z)) return true;
+  return rockAt(x+r,y,z)||rockAt(x-r,y,z)||rockAt(x,y+r,z)||rockAt(x,y-r,z)||
+         rockAt(x,y,z+r)||rockAt(x,y,z-r)||
+         rockAt(x+r*.7,y+r*.7,z)||rockAt(x-r*.7,y+r*.7,z)||
+         rockAt(x+r*.7,y-r*.7,z)||rockAt(x-r*.7,y-r*.7,z);
+}
 
-// --- start room (enclosed, sewer) ---
-carve(2,2,10,11, 0, 3.2, 0, 0);
-// --- east staircase up to the gallery ---
-let f=0; for(let x=11;x<=16;x++){ f+=0.28; carve(x,5,x,8, f, f+3.0, 1, 3); }
-// --- gallery (higher, enclosed) ---
-carve(17,3,27,12, 1.7, 5.2, 1, 1);
-// --- south corridor from start room: a dip DOWN then back up to the plaza ---
-carve(5,12,8,12, 0,    3.2, 0, 0);
-carve(5,13,8,13, -0.3, 2.9, 0, 0);
-carve(5,14,8,14, -0.6, 2.6, 0, 0);   // bottom of the sunken dip
-carve(5,15,8,15, -0.3, 2.9, 0, 0);   // back up toward the plaza
-// --- great open-air courtyard / plaza (open to the sky), big grand approach ---
-carve(2,16,50,50, 0, SKY, 2, 0);
-
-// ---- Roman temple, built into the courtyard --------------------------------
-const meshes = [];
-const COL_TOP = 5.2;              // column height
-function buildTemple(cx, cy){
-  const halfX=7, halfY=8;         // temple footprint (in cells)
-  const x0=cx-halfX, x1=cx+halfX, y0=cy-halfY, y1=cy+halfY;
-  // stylobate: 3 marble steps up (front is +? use concentric rings)
-  for(let s=0;s<3;s++){ const h=0.3+s*0.3;
-    carve(x0-2+s, y0-2+s, x1+2-s, y1+2-s, h, SKY, 1, 3);
-  }
-  const base=1.2;                              // temple platform height
-  carve(x0, y0, x1, y1, base, SKY, 1, 3);      // stylobate top
-  // peristyle: tall fluted columns (C=SKY so you see the sky ABOVE them)
-  const colH = base + COL_TOP;
-  for(let x=x0;x<=x1;x+=2){ setCell(x,y0,colH,SKY,1,2); setCell(x,y1,colH,SKY,1,2); }
-  for(let y=y0;y<=y1;y+=2){ setCell(x0,y,colH,SKY,1,2); setCell(x1,y,colH,SKY,1,2); }
-  // cella (inner sanctum): walls + roofed room
-  const cx0=x0+3,cx1=x1-3,cy0=y0+3,cy1=y1-3;
-  carve(cx0,cy0,cx1,cy1, base, base+4.2, 1, 3);         // cella interior (roofed)
-  const wallH=base+4.6;
-  for(let x=cx0-1;x<=cx1+1;x++){ setCell(x,cy0-1,wallH,SKY,1,3); setCell(x,cy1+1,wallH,SKY,1,3); }
-  for(let y=cy0-1;y<=cy1+1;y++){ setCell(cx0-1,y,wallH,SKY,1,3); setCell(cx1+1,y,wallH,SKY,1,3); }
-  carve(cx0, y1-1, cx1, y1, base, base+4.2, 1, 3);      // doorway gap on the front (south) face
-  for(let x=cx0;x<=cx1;x++) setCell(x, cy1+1, base, base+4.2, 1, 3);
-  // --- overhead 3D meshes: architrave + pediment + roof (marble) ---
-  const wx=cx+0.0, top=base+COL_TOP;
-  const worldHX=(halfX+0.5), worldHY=(halfY+0.5);
-  const marble=[236,232,220], marbleD=[198,194,180], marbleS=[218,214,200];
-  // full entablature ring (4 beams) + pediment (front) + roof
-  meshes.push(makeMesh(()=>{
-    const parts=[];
-    const bx=worldHX, by=worldHY, bz=top+0.45, bt=0.85;
-    parts.push(box(0,-by,bz, bx*2+1.2,0.7,bt,[marbleD,marbleD,marbleS,marble,marbleS,marbleS])); // front
-    parts.push(box(0, by,bz, bx*2+1.2,0.7,bt,[marbleD,marbleD,marbleS,marble,marbleS,marbleS])); // back
-    parts.push(box(-bx,0,bz, 0.7,by*2+1.2,bt,[marbleS,marbleS,marbleS,marble,marbleD,marbleD])); // left
-    parts.push(box( bx,0,bz, 0.7,by*2+1.2,bt,[marbleS,marbleS,marbleS,marble,marbleD,marbleD])); // right
-    // pediment: triangular gable on the front (south, -y) and back (+y)
-    const pz=bz+bt/2, ph=2.2;
-    for(const sy of [-by-0.35, by+0.35]){
-      const nz=(sy<0)?[0,-1,0]:[0,1,0];
-      const apex=[0,sy,pz+ph], l=[-bx-0.6,sy,pz], r=[bx+0.6,sy,pz];
-      const col=(sy<0)?marble:marbleD;
-      parts.push({v:[apex,l,r], f:[{i:(sy<0)?[0,1,2]:[0,2,1],c:col}]});
+// ---- carving ---------------------------------------------------------------
+// Remove [zLo,zHi] of rock from one column, merging with whatever void is
+// already there. If the cut reaches the rock top the column opens to space.
+function carveColumn(cx,cy,zLo,zHi){
+  if(cx<0||cy<0||cx>=GW||cy>=GH) return null;
+  const rt=RT[cy][cx]; if(rt<=NOROCK) return null;
+  if(zLo>=rt) return null;
+  const f=F[cy][cx], c=C[cy][cx];
+  const solid=(c>=SKY && f>=rt-1e-4);
+  let nf,nc;
+  if(solid)          { nf=zLo;               nc=zHi; }
+  else if(c>=SKY)    { nf=Math.min(f,zLo);   nc=SKY; }
+  else               { nf=Math.min(f,zLo);   nc=Math.max(c,zHi); }
+  if(nc<SKY && nc>=rt-0.05) nc=SKY;                       // roof broken through
+  if(nf<VOIDF+3) nf=VOIDF+3;                              // don't dig past the dust plane
+  const oldVoid = solid?0:Math.max(0, Math.min(c>=SKY?rt:c, rt)-Math.min(f,rt));
+  const newVoid = Math.max(0, Math.min(nc>=SKY?rt:nc, rt)-Math.min(nf,rt));
+  const removed = newVoid-oldVoid;
+  if(removed<=0.002) return null;
+  F[cy][cx]=nf; C[cy][cx]=nc; worldDirty=true;
+  return { removed, type:ORE[cy][cx], rich:RICH[cy][cx]/255, rt,
+           zMid:(Math.max(nf,zLo)+Math.min(nc>=SKY?rt:nc,zHi))*0.5, hard:HRD[cy][cx]/100 };
+}
+// Carve a ball of rock and cough up whatever ore was in it.
+function carveSphere(x,y,z,r,eff){
+  const by={}; let total=0, any=false;
+  for(let cy=Math.floor(y-r); cy<=Math.floor(y+r); cy++)
+  for(let cx=Math.floor(x-r); cx<=Math.floor(x+r); cx++){
+    const dx=cx+0.5-x, dy=cy+0.5-y, d2=dx*dx+dy*dy; if(d2>r*r) continue;
+    const hz=Math.sqrt(r*r-d2);
+    const res=carveColumn(cx,cy, z-hz, z+hz);
+    if(!res) continue; any=true;
+    const depth=Math.max(0,res.rt-res.zMid);              // deeper rock is richer
+    if(res.type>0){
+      const u=res.removed*(0.05+res.rich*0.32)*(1+depth*0.05)*eff;
+      by[res.type]=(by[res.type]||0)+u; total+=u;
+    } else {
+      const u=res.removed*0.012*eff; by[1]=(by[1]||0)+u; total+=u;  // barren rock: traces only
     }
-    // roof: two sloped marble planes meeting at a ridge
-    const rz=pz, rApex=pz+ph;
-    parts.push({v:[[-bx-0.6,-by-0.35,rz],[-bx-0.6,by+0.35,rz],[0,by+0.35,rApex],[0,-by-0.35,rApex]],
-                f:[{i:[0,1,2,3],c:[196,120,86]}]});     // left roof plane (terracotta)
-    parts.push({v:[[bx+0.6,-by-0.35,rz],[0,-by-0.35,rApex],[0,by+0.35,rApex],[bx+0.6,by+0.35,rz]],
-                f:[{i:[0,1,2,3],c:[176,104,72]}]});      // right roof plane
-    return merge(parts);
-  }, { pos:[cx+0.5, cy+0.5, 0] }));
+  }
+  for(const k in by) spawnOre(x,y,z,+k,by[k]);
+  return any?total:0;
 }
-buildTemple(26, 40);
-// a long reflecting pool on the temple approach (rippled via organic wave displacement)
-carve(23, 19, 29, 28, -0.18, SKY, 3, 0);
 
-// gallery assets, placed so each rests ON the gallery floor (z 1.7).
-// (meshes draw over the floor with no floor-depth test, so geometry must not
-//  dip below the floor or it appears to float.)
-meshes.push(makeMesh(assetStatue, { pos:[19.5, 5.5, 2.80], scale:1.0 }));   // base bottom local −1.1
-meshes.push(makeMesh(assetCar,    { pos:[24.0, 6.5, 1.70], scale:1.0, rot:[0,0,0.4] }));  // wheels at local 0
-meshes.push(makeMesh(assetTable,  { pos:[22.0, 10.0, 1.76], scale:1.0 }));  // legs bottom local −0.06
-// --- ORGANIC assets: curved, many-poly pieces sharing the gallery floor (z 1.7)
-//     with the blocky trio above, so the contrast reads at a glance. Each is
-//     built base-at-0, so it sits on the floor at pos z = 1.7. ---
-meshes.push(makeMesh(assetAmphora,  { pos:[18.6, 10.6, 1.70], scale:1.0, rot:[0,0,0.5] }));
-meshes.push(makeMesh(assetMushroom, { pos:[20.8, 4.1,  1.70], scale:1.0 }));
-meshes.push(makeMesh(assetShrub,    { pos:[20.0, 8.4,  1.70], scale:1.0 }));
-meshes.push(makeMesh(assetFountain, { pos:[23.6, 3.9,  1.70], scale:1.0 }));
-meshes.push(makeMesh(assetBoulder,  { pos:[25.6, 10.4, 1.70], scale:0.95 }));
-meshes.push(makeMesh(assetTree,     { pos:[26.2, 4.4,  1.70], scale:1.0, spin:[0,0,0.05] }));
-// a few larger nature pieces out in the open-air courtyard, against the sky
-meshes.push(makeMesh(assetTree,     { pos:[9.0, 30.0, 0.0], scale:2.4 }));
-meshes.push(makeMesh(assetTree,     { pos:[44.0, 31.0, 0.0], scale:2.1 }));
-meshes.push(makeMesh(assetBoulder,  { pos:[13.0, 24.0, 0.0], scale:1.8, rot:[0,0,1.1] }));
-meshes.push(makeMesh(assetBoulder,  { pos:[40.0, 25.0, 0.0], scale:1.5, rot:[0,0,2.2] }));
-meshes.push(makeMesh(assetShrub,    { pos:[19.0, 17.5, 0.0], scale:1.6 }));
-meshes.push(makeMesh(assetShrub,    { pos:[33.0, 17.5, 0.0], scale:1.6 }));
-// player avatar — rebuilt/animated on the player each frame, drawn ONLY in 3rd person
-meshes.push(makeMesh(()=>buildAvatar(0,0,0,0), { pos:[6,6,0], scale:1.0, rot:[0,0,0], isPlayer:true }));
+// ---- world generation ------------------------------------------------------
+function makeAsteroid(ax,ay,r){
+  const kind=Math.floor(rnd(0,3));
+  const rock=ROCKS[kind];
+  const big=r/10.5;
+  const bodyOre=1+Math.floor(rnd(0,2)+big*1.2);                       // 1..3
+  const coreOre=Math.min(5, 2+Math.floor(rnd(0,2)+big*2.6));          // 2..5
+  // Height per cell has to stay well under a cell WIDTH or every cell becomes its
+  // own riser and the mass reads as a stack of cubes instead of a rocky slope.
+  const h=3.4+r*0.95+rnd(-1.0,2.2);
+  const seed=rnd(0,120);
+  const ast={x:ax,y:ay,r,h,kind,rock,bodyOre,coreOre,seed,cells:0};
+  const x0=Math.max(1,(ax-r*1.7)|0), x1=Math.min(GW-2,(ax+r*1.7)|0);
+  const y0=Math.max(1,(ay-r*1.7)|0), y1=Math.min(GH-2,(ay+r*1.7)|0);
+  for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
+    const dx=x+0.5-ax, dy=y+0.5-ay, d=Math.hypot(dx,dy), ang=Math.atan2(dy,dx);
+    const wob=1+0.20*Math.sin(ang*3+seed)+0.14*Math.sin(ang*5-seed*1.3)+0.08*Math.sin(ang*8+seed*2.1);
+    const R=r*wob; if(d>R) continue;
+    const t=1-d/R;
+    let hh=h*Math.pow(t,0.78)*(0.82+0.36*fbm(x*0.17+seed, y*0.17+seed));
+    hh+=(fbm(x*0.30+seed*3, y*0.30+seed*2)-0.5)*1.0;      // crags, not spires
+    if(hh<0.9) continue;
+    if(RT[y][x]>NOROCK && RT[y][x]>hh) continue;                       // keep the taller mass
+    RT[y][x]=hh; F[y][x]=hh; C[y][x]=SKY;
+    FT[y][x]=1+kind; WT[y][x]=kind; ast.cells++;
+    // ore veins: a body seam plus a rich core that only pays if you dig in
+    const vein=fbm(x*0.20+seed*5, y*0.20+seed*7);
+    let type=0, rich=0;
+    if(vein>0.50){ type=bodyOre; rich=clamp((vein-0.50)/0.30,0,1)*0.8; }
+    if(t>0.50 && fbm(x*0.34+seed*9, y*0.34+seed*4)>0.50){
+      type=coreOre; rich=clamp(t,0,1)*0.85+0.15;          // the payoff is in the core
+    }
+    if(type>0){ ORE[y][x]=type; RICH[y][x]=clamp(rich,0,1)*255|0; WT[y][x]=4+(type-1); }
+    HRD[y][x]=clamp(rock.hard*(type?ORES[type-1].hard:1),0.5,2.4)*100|0;
+  }
+  asteroids.push(ast);
+  return ast;
+}
+// A wandering bore that leaves a roofed tunnel — the rock stays capped above it,
+// so from outside you only see a dark mouth in the face.
+function boreTunnel(ast,k){
+  let a=rnd(0,6.2832);
+  let x=ast.x+Math.cos(a)*ast.r*1.35, y=ast.y+Math.sin(a)*ast.r*1.35;
+  let dx=-Math.cos(a), dy=-Math.sin(a);
+  // keep the bore LOW in the mass — high tunnels just break through the crown and
+  // turn into open trenches instead of the roofed galleries we want
+  const zMax=Math.max(1.3, ast.h*0.26);
+  let z=rnd(0.9, zMax);
+  const steps=Math.round(ast.r*rnd(5.0,7.5));
+  for(let s=0;s<steps;s++){
+    x+=dx*0.36; y+=dy*0.36;
+    const w=(fbm(s*0.11+k*17+ast.seed, ast.x*0.13)-0.5)*0.30;
+    const na=Math.atan2(dy,dx)+w; dx=Math.cos(na); dy=Math.sin(na);
+    z=clamp(z+(fbm(s*0.09+k*7+ast.seed, ast.y*0.11)-0.5)*0.26, 0.7, zMax);
+    bore(x,y,z, s<3?1.35:1.15);
+  }
+  bore(x,y,z, 2.6);                                          // a chamber at the end
+  // salt the chamber walls with the good stuff
+  for(let cy=Math.floor(y-3);cy<=y+3;cy++) for(let cx=Math.floor(x-3);cx<=x+3;cx++){
+    if(cx<1||cy<1||cx>=GW-1||cy>=GH-1) continue;
+    if(RT[cy][cx]<=NOROCK) continue;
+    if(Math.hypot(cx+0.5-x,cy+0.5-y)>3.2) continue;
+    ORE[cy][cx]=ast.coreOre; RICH[cy][cx]=rnd(150,255)|0; WT[cy][cx]=4+(ast.coreOre-1);
+  }
+}
+function bore(x,y,z,r){
+  for(let cy=Math.floor(y-r); cy<=Math.floor(y+r); cy++)
+  for(let cx=Math.floor(x-r); cx<=Math.floor(x+r); cx++){
+    if(cx<0||cy<0||cx>=GW||cy>=GH) continue;
+    const d=Math.hypot(cx+0.5-x, cy+0.5-y); if(d>r) continue;
+    const rt=RT[cy][cx]; if(rt<=NOROCK) continue;
+    const hz=Math.sqrt(Math.max(0,r*r-d*d))*0.55+0.42;
+    if(z-hz < VOIDF+4) continue;
+    // thick enough overhead → leave a roof on; too thin → let it open as a notch,
+    // which is what gives the tunnel a mouth you can actually see and fly into
+    if(rt-(z+hz) > 0.55) carveColumn(cx,cy, z-hz, z+hz);
+    else                carveColumn(cx,cy, z-hz, rt+0.5);
+  }
+}
+function generateBelt(){
+  // Place the big masses FIRST and work down. A broad rock is thick enough to
+  // hold a roofed gallery; scattering random sizes leaves mostly small ones that
+  // just get trenched open from the surface.
+  const sizes=[13.2,12.2,11.4,10.6,9.8,9.0,8.4,7.8,7.2,6.6,6.0,5.6,5.2,4.8,4.5,4.2];
+  for(const r0 of sizes){
+    for(let i=0;i<220;i++){
+      const r=r0*rnd(0.92,1.06);
+      const x=rnd(r+3,GW-r-3), y=rnd(r+3,GH-r-3);
+      if(Math.hypot(x-STATION.x,y-STATION.y) < r+13) continue;
+      let ok=true;
+      for(const a of asteroids) if(Math.hypot(x-a.x,y-a.y) < r+a.r+3.5){ ok=false; break; }
+      if(!ok) continue;
+      makeAsteroid(x,y,r); break;
+    }
+  }
+  for(const a of asteroids){
+    const n = a.r>8?3 : a.r>5.5?2 : 1;
+    for(let k=0;k<n;k++) boreTunnel(a,k);
+  }
+}
+generateBelt();
 
-// sprites: floor-anchored glowing braziers
-const sprBraz = sprBrazier();
-const sprites = [];
-function addBrazier(x,y){ sprites.push({ x, y, z:F[y|0][x|0], h:1.4, tex:sprBraz }); }
-addBrazier(4.5,4.5); addBrazier(9.5,9.5);
-addBrazier(16.5,20.5); addBrazier(36.5,20.5); addBrazier(6.5,46.5); addBrazier(46.5,46.5);
+// ---- drifting rocks (true floaters — polygon meshes, not height field) -----
+function spawnDrift(){
+  const r=rnd(0.55,1.9);
+  const kind=Math.floor(rnd(0,3)), col=ROCKS[kind].base.map(v=>v*rnd(.85,1.1)|0);
+  let px=0,py=0,pz=0,ok=false;
+  for(let i=0;i<40 && !ok;i++){
+    px=rnd(6,GW-6); py=rnd(6,GH-6); pz=rnd(-3,22);
+    ok=!hitsRock(px,py,pz,r+0.6) && Math.hypot(px-STATION.x,py-STATION.y,pz-STATION.z)>7;
+  }
+  if(!ok) return;
+  const d={ x:px, y:py, z:pz, rad:r,
+            vx:rnd(-.35,.35), vy:rnd(-.35,.35), vz:rnd(-.12,.12),
+            hp:r*46, ore:1+Math.floor(rnd(0,3)), rich:rnd(.3,1) };
+  d.mesh=makeMesh(assetDrift(r,col,rnd(0,9)), { pos:[d.x,d.y,d.z], scale:1,
+            rot:[rnd(0,6),rnd(0,6),rnd(0,6)], spin:[rnd(-.3,.3),rnd(-.3,.3),rnd(-.3,.3)], cullR:r*1.5 });
+  meshes.push(d.mesh); drifts.push(d);
+}
+for(let i=0;i<26;i++) spawnDrift();
 
-// ---- RAY-TRACED SHADOW MAP (adapted from the blueprint) --------------------
-// A low directional moon casts long shadows: for each ground cell, march a 2D
-// ray toward the light; if a taller cell blocks it, the ground is in shadow.
-// Precomputed once into a grid → a cheap per-pixel lookup at render time (the
-// blueprint's per-pixel DDA would be far too slow at 400×225).
-const LIGHT = (()=>{ const v=[0.55,0.42]; const l=Math.hypot(v[0],v[1]); return [v[0]/l,v[1]/l]; })();
-const LIGHT_SLOPE = 0.42;      // vertical rise per step — low = long dramatic shadows
-const SHADOW = (()=>{
-  const S=Array.from({length:GH},()=>new Float32Array(GW).fill(1));
+// ---- station mesh ----------------------------------------------------------
+const stationMesh=makeMesh(assetStation, { pos:[STATION.x,STATION.y,STATION.z], scale:1,
+                                           spin:[0,0,0.06], cullR:7 });
+meshes.push(stationMesh);
+const dockRing=makeMesh(()=>lathe(0,0,0,[[3.6,0],[3.9,0.1],[4.2,0],[3.9,-0.1],[3.6,0]],16,[90,240,190]),
+  { pos:[STATION.x,STATION.y,STATION.z+0.2], glow:true, cull:false, cullR:5 });
+meshes.push(dockRing);
+
+// ---- ship mesh (roll/pitch are baked into the verts each frame) -----------
+const shipBase = assetShip();
+const shipMesh = makeMesh(shipBase, { pos:[0,0,0], scale:0.62, cullR:1.6, isShip:true });
+meshes.push(shipMesh);
+const thrustGlow = makeMesh(()=>sphere(0,0,0, 0.19,0.19,0.19, 8,5, [255,190,110],0),
+  { pos:[0,0,0], scale:0.001, glow:true, cull:false, cullR:0.4 });
+meshes.push(thrustGlow);
+// unit-length beam along +x; every frame its verts get re-aimed down the sight line
+const beamBase = merge([ tubeX(0,1, 0.035,0.035, 6, [150,245,255]) ]);
+const beamMesh = makeMesh(beamBase, { pos:[0,0,0], scale:1, glow:true, cull:false,
+                                      cullR:20, hidden:true });
+meshes.push(beamMesh);
+
+// ---- sun-lit shadow map (recomputed lazily as you reshape the rock) --------
+const LIGHT=(()=>{ const v=[0.58,-0.40]; const l=Math.hypot(v[0],v[1]); return [v[0]/l,v[1]/l]; })();
+const LIGHT_SLOPE=0.82;
+const SHADOW=Array.from({length:GH},()=>new Float32Array(GW).fill(1));
+function bakeShadows(){
   for(let y=0;y<GH;y++) for(let x=0;x<GW;x++){
-    const fh=F[y][x]; if(fh>=WALL){ S[y][x]=1; continue; }
-    let rx=x+0.5, ry=y+0.5, h=fh+0.12, lit=1.0;
-    for(let s=0;s<26;s++){
+    const fh=F[y][x];
+    if(RT[y][x]<=NOROCK){ SHADOW[y][x]=1; continue; }
+    let rx=x+0.5, ry=y+0.5, h=fh+0.25, lit=1.0;
+    for(let s=0;s<22;s++){
       rx+=LIGHT[0]; ry+=LIGHT[1]; h+=LIGHT_SLOPE;
       const cx=rx|0, cy=ry|0;
       if(cx<0||cy<0||cx>=GW||cy>=GH) break;
-      if(F[cy][cx] > h+0.05){ lit=0.5; break; }   // blocked → shadow
+      if(RT[cy][cx]>h+0.05){ lit=0.60; break; }
     }
-    S[y][x]=lit;
+    SHADOW[y][x]=lit;
   }
-  return S;
-})();
+}
+bakeShadows();
 const shadowAt=(x,y)=>{ const cx=x|0,cy=y|0; if(cx<0||cy<0||cx>=GW||cy>=GH) return 1; return SHADOW[cy][cx]; };
 
 // ============================================================================
 //  ENGINE
 // ============================================================================
 const canvas=document.getElementById("game");
-const RES_W=400, RES_H=225;
 canvas.width=RES_W; canvas.height=RES_H;
 
 class Engine {
@@ -655,67 +864,127 @@ class Engine {
     this.bufCtx=this.buf.getContext("2d");
     this.img=this.ctx.createImageData(RES_W,RES_H);
     this.px=new Uint32Array(this.img.data.buffer);
-    this.zbuf=new Float32Array(RES_W);            // per-column wall depth (legacy)
-    this.mdepth=new Float32Array(RES_W*RES_H);    // per-pixel depth for the 3D mesh pass
-    this.cdepth=new Float32Array(RES_W*RES_H);    // per-pixel depth of the column pass (floors/walls/risers) → per-pixel mesh & sprite occlusion
+    this.cdepth=new Float32Array(RES_W*RES_H);
+    this.mdepth=new Float32Array(RES_W*RES_H);
     this.fov=Math.PI/3; this.T=Math.tan(this.fov/2);
-    this.player={ x:6.0, y:6.0, z:0, vz:0, grounded:true, angle:1.1, pitch:0, roll:0 };
-    this.cam={ x:6.0, y:6.0, z:EYE_OFF, angle:1.1, pitch:0, roll:0 };   // the actual render pose
-    this.thirdPerson=false;                                  // 3rd-person: GTA-style over-the-shoulder chase
-    this.tpDist=2.6; this.tpShoulder=0.5; this.tpHeight=0.82; this.tpDown=8;
-    this.walkPhase=0; this.walkAmt=0;                        // walk-cycle animation state
+    this.invH2=1/(RES_H*2);
+    // pre-rendered corner darkening, composited in one cheap drawImage per frame
+    this.vig=document.createElement("canvas"); this.vig.width=RES_W; this.vig.height=RES_H;
+    (()=>{ const g=this.vig.getContext("2d");
+      const gr=g.createRadialGradient(RES_W/2,RES_H/2,RES_H*0.30,RES_W/2,RES_H/2,RES_W*0.72);
+      gr.addColorStop(0,"rgba(0,0,0,0)"); gr.addColorStop(0.62,"rgba(0,0,0,.16)");
+      gr.addColorStop(1,"rgba(0,0,0,.62)");
+      g.fillStyle=gr; g.fillRect(0,0,RES_W,RES_H); })();
+    this.cam={ x:0,y:0,z:0, angle:0, pitch:0, roll:0 };
+    this.thirdPerson=false;
+    this.tpDist=5.8; this.tpShoulder=0.0; this.tpHeight=1.15; this.tpDown=11;
     this.meshes=meshes; this.sprites=sprites;
-    this.avatar=meshes.find(m=>m.isPlayer);   // the player figure (drawn only in 3rd person)
+    this.camInside=false; this.shake=0; this.time=0; this.flash=0;
   }
   get horizon(){ return this.HH + this.cam.pitch; }
   get eyeZ(){ return this.cam.z; }
-  // build the render camera from the player: 1st = the eye; 3rd = GTA over-the-shoulder chase
+
   setupCamera(){
-    const p=this.player, cam=this.cam;
+    const s=SHIP, cam=this.cam;
+    const sh=this.shake>0 ? this.shake : 0;
+    const jx=sh?rnd(-sh,sh):0, jy=sh?rnd(-sh,sh):0, jz=sh?rnd(-sh,sh):0;
     if(!this.thirdPerson){
-      cam.x=p.x; cam.y=p.y; cam.z=p.z+EYE_OFF; cam.angle=p.angle; cam.pitch=p.pitch; cam.roll=p.roll;
+      cam.x=s.x+jx; cam.y=s.y+jy; cam.z=s.z+EYE_OFF+jz;
+      cam.angle=s.angle; cam.pitch=s.pitch; cam.roll=s.roll;
     } else {
-      const ca=p.angle, cA=Math.cos(ca), sA=Math.sin(ca), rx=-sA, ry=cA;   // rx,ry = player's right
-      const pN=Math.max(-1,Math.min(1, p.pitch/PITCH_MAX));                 // look up = +1, down = −1
-      const cz=p.z+EYE_OFF+this.tpHeight - pN*0.7;                          // vertical orbit: look up→drop, down→rise
-      let back=0.7;                                   // pull the chase distance in before hitting a wall
-      for(let t=0.85;t<=this.tpDist;t+=0.2){
-        const ix=(p.x-cA*t+rx*this.tpShoulder)|0, iy=(p.y-sA*t+ry*this.tpShoulder)|0;
-        if(ix<0||iy<0||ix>=GW||iy>=GH) break;
-        const f=F[iy][ix], c=C[iy][ix];
-        if(f>=c || cz<=f+0.1 || cz>=c-0.05) break;    // solid / camera under-floor / above ceiling
+      const ca=s.angle, cA=Math.cos(ca), sA=Math.sin(ca);
+      const slope=s.pitch/this.H;
+      let back=1.5;
+      for(let t=1.6;t<=this.tpDist;t+=0.25){
+        const px=s.x-cA*t, py=s.y-sA*t, pz=s.z+this.tpHeight-slope*t*0.75;
+        if(hitsRock(px,py,pz,0.3)) break;
         back=t;
       }
-      cam.x=Math.max(0.5,Math.min(GW-0.5, p.x-cA*back+rx*this.tpShoulder));
-      cam.y=Math.max(0.5,Math.min(GH-0.5, p.y-sA*back+ry*this.tpShoulder));
-      cam.z=cz; cam.angle=ca; cam.pitch=p.pitch*0.5-this.tpDown; cam.roll=p.roll;   // reduced shear (the head tilt shows aim)
+      cam.x=clamp(s.x-cA*back+jx, 0.4, GW-0.4);
+      cam.y=clamp(s.y-sA*back+jy, 0.4, GH-0.4);
+      cam.z=s.z+this.tpHeight-slope*back*0.75+jz;
+      cam.angle=ca; cam.pitch=s.pitch*0.55-this.tpDown; cam.roll=s.roll;
     }
-    // animate the avatar (only when it's actually drawn)
-    if(this.avatar && this.thirdPerson){
-      const nod=-Math.max(-1,Math.min(1,p.pitch/PITCH_MAX))*0.55;   // head tilts with look pitch
-      const m=buildAvatar(this.walkPhase, this.walkAmt, nod, this.time);
-      this.avatar.verts=m.verts; this.avatar.faces=m.faces;
-      this.avatar.pos[0]=p.x; this.avatar.pos[1]=p.y; this.avatar.pos[2]=p.z; this.avatar.rot[2]=p.angle;
-    }
+    // "am I inside the rock?" — the ray march may only reveal tunnels when it is
+    const dx=Math.cos(cam.angle), dy=Math.sin(cam.angle);
+    this.camInside = insideRock(cam.x,cam.y,cam.z) || insideRock(cam.x+dx*0.8,cam.y+dy*0.8,cam.z);
+    // ship pose: bake pitch + roll into the verts so yaw can stay in rot[2]
+    const R=eulerMat(0,-s.pitch/this.H*0.62, 0), Rr=eulerMat(s.roll,0,0);
+    const M=[0,0,0,0,0,0,0,0,0];
+    for(let r=0;r<3;r++) for(let c=0;c<3;c++){ let v=0;
+      for(let k=0;k<3;k++) v+=R[r*3+k]*Rr[k*3+c]; M[r*3+c]=v; }
+    shipMesh.verts = shipBase.verts.map(([x,y,z])=>[
+      M[0]*x+M[1]*y+M[2]*z, M[3]*x+M[4]*y+M[5]*z, M[6]*x+M[7]*y+M[8]*z]);
+    shipMesh.pos[0]=s.x; shipMesh.pos[1]=s.y; shipMesh.pos[2]=s.z; shipMesh.rot[2]=s.angle;
+    shipMesh.hidden=!this.thirdPerson;
   }
 
   render(){
-    this.time = performance.now()*0.001;    // for organic wave displacement
+    this.time=performance.now()*0.001;
     this.setupCamera();
     this.renderColumns();
     this.renderSprites();
     this.renderMeshes();
     this.bufCtx.putImageData(this.img,0,0);
     this.blit();
+    this.overlay();
   }
   blit(){
     const ctx=this.ctx,W=this.W,H=this.H,roll=this.cam.roll||0;
     ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
-    if(!roll){ ctx.drawImage(this.buf,0,0); return; }
-    ctx.save(); ctx.translate(W/2,H/2); ctx.rotate(roll);
-    const c=Math.abs(Math.cos(roll)),s=Math.abs(Math.sin(roll));
-    const cv=Math.max((W*c+H*s)/W,(W*s+H*c)/H); ctx.scale(cv,cv);
-    ctx.drawImage(this.buf,-W/2,-H/2); ctx.restore();
+    if(!roll){ ctx.drawImage(this.buf,0,0); }
+    else {
+      ctx.save(); ctx.translate(W/2,H/2); ctx.rotate(roll);
+      const c=Math.abs(Math.cos(roll)),s=Math.abs(Math.sin(roll));
+      const cv=Math.max((W*c+H*s)/W,(W*s+H*c)/H); ctx.scale(cv,cv);
+      ctx.drawImage(this.buf,-W/2,-H/2); ctx.restore();
+    }
+    ctx.drawImage(this.vig,0,0);
+    if(this.flash>0){ ctx.fillStyle=`rgba(255,232,190,${Math.min(.75,this.flash)})`; ctx.fillRect(0,0,W,H); }
+  }
+
+  // ---- reticle / cockpit furniture, drawn straight on the display canvas ---
+  overlay(){
+    const ctx=this.ctx, W=this.W, H=this.H, cx=W/2, cy=H/2;
+    const t=TOOLS[SHIP.tool], col=`rgb(${t.col[0]},${t.col[1]},${t.col[2]})`;
+    ctx.save(); ctx.globalAlpha=0.9; ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
+    if(SHIP.tool===0){                                   // drill: bracket corners
+      for(const[sx,sy] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
+        ctx.beginPath(); ctx.moveTo(cx+sx*8,cy+sy*3); ctx.lineTo(cx+sx*8,cy+sy*8);
+        ctx.lineTo(cx+sx*3,cy+sy*8); ctx.stroke(); }
+    } else if(SHIP.tool===1){                            // laser: chevrons
+      ctx.beginPath(); ctx.moveTo(cx-9,cy-4); ctx.lineTo(cx-4,cy); ctx.lineTo(cx-9,cy+4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx+9,cy-4); ctx.lineTo(cx+4,cy); ctx.lineTo(cx+9,cy+4); ctx.stroke();
+    } else {                                             // bomb: ring + pins
+      ctx.beginPath(); ctx.arc(cx,cy,7,0,6.2832); ctx.stroke();
+      ctx.fillRect(cx-1,cy-12,2,4); ctx.fillRect(cx-1,cy+8,2,4);
+    }
+    ctx.globalAlpha=0.55; ctx.fillRect(cx-1,cy-1,2,2);
+    // drill/laser progress arc on the aimed cell
+    if(SHIP.aimProgress>0){
+      ctx.globalAlpha=0.95; ctx.beginPath();
+      ctx.arc(cx,cy,12,-Math.PI/2,-Math.PI/2+6.2832*SHIP.aimProgress); ctx.stroke();
+    }
+    // canopy: A-pillars up the corners plus the dash coaming, so 1st person reads
+    // as sitting inside the rig rather than as a floating camera
+    if(!this.thirdPerson){
+      ctx.globalAlpha=1;
+      const dash=new Path2D();
+      dash.moveTo(0,H); dash.lineTo(0,H-30); dash.quadraticCurveTo(W*0.5,H-11,W,H-30); dash.lineTo(W,H);
+      dash.closePath();
+      ctx.fillStyle="rgba(11,16,25,.92)"; ctx.fill(dash);
+      ctx.strokeStyle="rgba(126,190,214,.5)"; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(0,H-30); ctx.quadraticCurveTo(W*0.5,H-11,W,H-30); ctx.stroke();
+      for(const sx of [0,1]){                     // pillars
+        const px0=sx?W:0, px1=sx?W-30:30;
+        ctx.fillStyle="rgba(13,19,28,.8)"; ctx.beginPath();
+        ctx.moveTo(px0,0); ctx.lineTo(px0,H-24); ctx.lineTo(px1,H-30); ctx.lineTo(px1-(sx?-8:8),0);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.globalAlpha=0.45; ctx.strokeStyle="rgba(126,190,214,.4)";
+      ctx.strokeRect(0.5,0.5,W-1,H-1);
+    }
+    ctx.restore();
   }
 
   // ---- height-field column march ------------------------------------------
@@ -725,6 +994,7 @@ class Engine {
     const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.px, cd=this.cdepth;
     const clampRow=v=> v<0?0 : v>H?H : (v|0);
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
+    const camIn=this.camInside;
 
     for(let x=0;x<W;x++){
       const camX=2*x/W-1, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
@@ -734,148 +1004,194 @@ class Engine {
       if(rdx<0){stx=-1; sdx=(p.x-mapX)*ddx;} else {stx=1; sdx=(mapX+1-p.x)*ddx;}
       if(rdy<0){sty=-1; sdy=(p.y-mapY)*ddy;} else {sty=1; sdy=(mapY+1-p.y)*ddy;}
 
-      let curF=F[mapY][mapX], curC=C[mapY][mapX], curFT=FT[mapY][mapX];
-      let floorLimit=H, ceilLimit=0, sawSky=(curC>=SKY);
-      this.zbuf[x]=1e9;
-      const rayAng=Math.atan2(rdy,rdx);
-      let prevDist=0;   // distance to the near edge of the current cell (0 at the camera)
+      let inside=camIn;
+      let curF, curC, curFT, curCave=false;
+      if(mapX<0||mapY<0||mapX>=GW||mapY>=GH){ curF=VOIDF; curC=SKY; curFT=0; }
+      else {
+        const cc=C[mapY][mapX];
+        if(cc>=SKY){ curF=F[mapY][mapX]; curC=SKY; }
+        else if(inside){ curF=F[mapY][mapX]; curC=cc; curCave=true; }
+        else { curF=RT[mapY][mapX]; curC=SKY; }
+        curFT=FT[mapY][mapX];
+      }
+      if(curC>=SKY) inside=false;
 
-      for(let step=0; step<80 && floorLimit>ceilLimit; step++){
+      let floorLimit=H, ceilLimit=0, sawSky=(curC>=SKY);
+      let rayAf=Math.atan2(rdy,rdx)*0.15915494; rayAf-=Math.floor(rayAf);
+      let prevDist=0;
+
+      for(let step=0; step<110 && floorLimit>ceilLimit; step++){
         let dist, side;
         if(sdx<sdy){ dist=sdx; sdx+=ddx; mapX+=stx; side=0; } else { dist=sdy; sdy+=ddy; mapY+=sty; side=1; }
+        if(dist>96) break;
         const oob=(mapX<0||mapX>=GW||mapY<0||mapY>=GH);
-        const nF=oob?WALL:F[mapY][mapX], nC=oob?WALL:C[mapY][mapX], nWT=oob?0:WT[mapY][mapX];
+        let rF,rC,rFT,rWT, mouth=false, mLo=0, mHi=0;
+        if(oob){ rF=VOIDF; rC=SKY; rFT=0; rWT=0; }
+        else {
+          const cf=F[mapY][mapX], cc=C[mapY][mapX], rt=RT[mapY][mapX];
+          rFT=FT[mapY][mapX]; rWT=WT[mapY][mapX];
+          if(cc>=SKY){ rF=cf; rC=SKY; }
+          else if(inside){ rF=cf; rC=cc; }
+          else {                                    // roofed cell seen from outside:
+            rF=rt; rC=SKY;                          // solid stone …
+            if(curC>=SKY){ mouth=true; mLo=cf; mHi=cc; }   // … with a mouth in the face
+          }
+        }
+        const fk = curCave?FOGIN:1;
 
-        // --- floor of current segment (curF) ---
+        // --- floor of the current segment ---
         if(curF<eyeZ){
-          const yFar=clampRow(hor + (eyeZ-curF)*H/dist);   // = screenY(curF,dist), below horizon
-          const ftex=flr[curFT];
-          const water=(curFT===3);
+          const yFar=clampRow(hor + (eyeZ-curF)*H/dist);
+          const ftex=flr[curFT], lit=(curFT!==0);
           for(let y=floorLimit-1; y>=yFar; y--){
             const rd=(eyeZ-curF)*H/(y-hor);
-            let wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-            if(water){ const t=this.time; wx+=Math.sin(wy*3.5+t*1.6)*0.05; wy+=Math.cos(wx*3.5+t*1.6)*0.05; }  // organic wave
+            const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
             let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
-            const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh);   // ray-traced ground shadow
-            pxA[y*W+x]=this.fog(c, rd); cd[y*W+x]=rd;
+            if(lit && !curCave){ const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
+            else if(curCave) c=this.shade(c,0.72);
+            pxA[y*W+x]=this.fog(c, rd*fk); cd[y*W+x]=rd;
           }
           if(yFar<floorLimit) floorLimit=yFar;
         }
-        // --- ceiling of current segment (curC) unless open sky ---
-        // Paint from the ceiling's true NEAR edge (its screen row at prevDist)
-        // down to floorLimit. A low ceiling hidden behind a taller wall/column
-        // then paints nothing instead of flooding the open sky above it — the
-        // old code filled from ceilLimit(=0, the zenith) with no floor clamp, so
-        // an occluded cella ceiling leaked dark ceiling texture across the sky.
+        // --- roof of the current segment (tunnels only) ---
         if(curC<SKY && curC>eyeZ){
-          const yFar=clampRow(hor - (curC-eyeZ)*H/dist);          // far edge (this dist)
-          const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);     // near edge (entry dist)
+          const yFar=clampRow(hor - (curC-eyeZ)*H/dist);
+          const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);
           const bot=Math.min(yFar,floorLimit);
-          if(yNear>ceilLimit){   // open air between the last cap and this ceiling's edge
+          if(yNear>ceilLimit){
             const gapBot=Math.min(yNear,floorLimit);
-            for(let y=ceilLimit;y<gapBot;y++){ pxA[y*W+x]= sawSky ? this.skyPix(rayAng,y,hor) : FOGPX; cd[y*W+x]=1e9; }
+            for(let y=ceilLimit;y<gapBot;y++){ pxA[y*W+x]= sawSky ? this.skyPix(rayAf,y,hor) : FOGPX; cd[y*W+x]=1e9; }
             if(gapBot>ceilLimit) ceilLimit=gapBot;
           }
           for(let y=ceilLimit; y<bot; y++){
             const rd=(curC-eyeZ)*H/(hor-y);
             const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-            pxA[y*W+x]=this.fog(this.shade(this.tap(ceilT,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),0.8), rd); cd[y*W+x]=rd;
+            pxA[y*W+x]=this.fog(this.shade(this.tap(ceilT,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),0.85), rd*fk);
+            cd[y*W+x]=rd;
           }
           if(bot>ceilLimit) ceilLimit=bot;
         }
-
-        // --- floor RISER (step up) → a wall face from curF to nF ---
-        if(nF>curF){
-          const yTop=clampRow(hor - (nF-eyeZ)*H/dist);
+        // --- rock face where the ground steps UP (with a cave mouth punched in) ---
+        if(rF>curF){
+          const yTop=clampRow(hor - (rF-eyeZ)*H/dist);
           const yBot=clampRow(hor + (eyeZ-curF)*H/dist);
           const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
           if(b>a){
-            let wcoord=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wcoord-=Math.floor(wcoord);
-            const texX=(wcoord*TEX)|0, wtex=wallT[nWT], shd=(side===1)?0.74:1.0, invH=dist/H;
+            let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
+            // the face we can see points back along the step, so sun-light it properly
+            const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
+            const shd=curCave ? ((side===1)?0.72:0.94)
+                              : 0.54+0.46*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
+            const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H, fd=dist*fk;
             for(let y=a;y<b;y++){
-              const z=eyeZ+(hor-y)*invH; const ty=(Math.floor(z*TEX)&(TEX-1));
-              let c=this.tap(wtex,texX,ty); if(shd!==1)c=this.shade(c,shd);
-              pxA[y*W+x]=this.fog(c,dist); cd[y*W+x]=dist;
+              const z=eyeZ+(hor-y)*invH;
+              const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
+              const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
+              pxA[y*W+x]=this.fog(c,fd); cd[y*W+x]=dist;
             }
             if(a<floorLimit) floorLimit=a;
-            if(this.zbuf[x]>1e8 && (nF>=nC || nF-eyeZ>0.7)) this.zbuf[x]=dist;
           }
         }
-        // --- ceiling RISER (step down) → soffit facing you ---
-        if(curC<SKY && nC<curC){
+        // --- soffit where a tunnel roof steps DOWN ---
+        if(curC<SKY && rC<curC){
           const yTop=clampRow(hor - (curC-eyeZ)*H/dist);
-          const yBot=clampRow(hor - (nC-eyeZ)*H/dist);
+          const yBot=clampRow(hor - (rC-eyeZ)*H/dist);
           const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
           if(b>a){
-            let wcoord=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wcoord-=Math.floor(wcoord);
-            const texX=(wcoord*TEX)|0, invH=dist/H;
+            let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
+            const texX=(wc*TEX)|0, invH=dist/H, fd=dist*fk;
             for(let y=a;y<b;y++){
-              const z=eyeZ+(hor-y)*invH; const ty=(Math.floor(z*TEX)&(TEX-1));
-              pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[0],texX,ty),0.6),dist); cd[y*W+x]=dist;
+              const z=eyeZ+(hor-y)*invH;
+              pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
+              cd[y*W+x]=dist;
             }
             if(b>ceilLimit) ceilLimit=b;
           }
         }
 
-        curF=nF; curC=nC; curFT=oob?0:FT[mapY][mapX]; if(curC>=SKY) sawSky=true;
+        curF=rF; curC=rC; curFT=rFT; curCave=(rC<SKY);
+        if(rC>=SKY){ inside=false; sawSky=true; }
         prevDist=dist;
-        if(oob || nF>=nC){ if(this.zbuf[x]>1e8) this.zbuf[x]=dist; break; }   // solid wall
       }
-      // --- fill the still-open band: sky if the ray crossed open air, else fog ---
       if(floorLimit>ceilLimit){
-        if(sawSky){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAng,y,hor); cd[y*W+x]=1e9; } }
-        else { const c=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0]; for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=c; cd[y*W+x]=1e9; } }
+        if(sawSky){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; } }
+        else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=FOGPX; cd[y*W+x]=1e9; } }
       }
     }
   }
-  skyPix(ang,y,hor){
-    const t=hor>0?Math.max(0,Math.min(1,y/hor)):0;   // 0 = zenith (top), 1 = horizon
-    // twilight gradient: indigo zenith → violet → warm glow at the horizon
-    let r,g,b;
-    if(t<0.55){ const k=t/0.55; r=48+(96-48)*k; g=60+(120-60)*k; b=110+(168-110)*k; }
-    else { const k=(t-0.55)/0.45; r=96+(232-96)*k; g=120+(168-120)*k; b=168+(120-168)*k; }
-    const af=((ang/6.2832)+1)%1;
-    const h=(((af*1500)|0)*73856093 ^ (y*19349663))>>>0;
-    if(t<0.5 && (h%823)<2){ const s=200+(h%56); r=s;g=s;b=255; }   // stars
-    return 0xFF000000|((b|0)<<16)|((g|0)<<8)|(r|0);
+
+  // deep-space backdrop: baked nebula/sun panorama + two live star layers
+  skyPix(af,y,hor){
+    const t=(y-hor+this.H)*this.invH2;
+    const ti = t<=0?0 : t>=1?SKY_EL-1 : (t*(SKY_EL-1))|0;
+    const ai = (af*SKY_AZ)|0;
+    const base = SKYPAN[(ai<0?0:ai>=SKY_AZ?SKY_AZ-1:ai)*SKY_EL+ti];
+    const si = (af*3600)|0;
+    const h  = ((si*73856093) ^ (y*19349663))>>>0;
+    const hm = h%911;
+    if(hm<3){ const s=180+(h%76);                                  // bright stars
+      return 0xFF000000|((s|0)<<16)|((s*0.96|0)<<8)|(s*0.92|0); }
+    if(hm<17){ const s=52+(h%78);                                  // faint field
+      return 0xFF000000
+        |(this.clamp8(((base>>16)&0xFF)+s*0.68)<<16)
+        |(this.clamp8(((base>>8)&0xFF)+s*0.56)<<8)
+        | this.clamp8((base&0xFF)+s*0.50); }
+    return base;
   }
 
-  // ---- billboard sprites (floor-anchored, z-tested) -----------------------
+  // ---- billboard sprites ---------------------------------------------------
   renderSprites(){
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle), pxX=-Math.sin(p.angle)*T, pxY=Math.cos(p.angle)*T;
     const invDet=1/(pxX*dirY-dirX*pxY);
     this.sprites.sort((a,b)=>((p.x-b.x)**2+(p.y-b.y)**2)-((p.x-a.x)**2+(p.y-a.y)**2));
+    const cd=this.cdepth;
     for(const s of this.sprites){
       const dx=s.x-p.x, dy=s.y-p.y;
       const tX=invDet*(dirY*dx-dirX*dy), tY=invDet*(-pxY*dx+pxX*dy);
-      if(tY<=0.15) continue;
+      if(tY<=0.2||tY>70) continue;
       const sx=((W/2)*(1+tX/tY))|0;
-      const botY=hor+(eyeZ-s.z)*H/tY, topY=hor+(eyeZ-(s.z+s.h))*H/tY;
+      const botY=hor+(eyeZ-(s.z-s.h/2))*H/tY, topY=hor+(eyeZ-(s.z+s.h/2))*H/tY;
       const size=botY-topY; if(size<1) continue;
       const half=size/2, left=sx-half, invS=TEX/size;
       const x0=Math.max(0,left|0), x1=Math.min(W,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(H,botY|0);
-      const cd=this.cdepth;
+      const alpha=s.a===undefined?1:s.a;
       for(let stripe=x0;stripe<x1;stripe++){
         const texX=((stripe-left)*invS)|0; if(texX<0||texX>=TEX) continue;
         for(let y=y0;y<y1;y++){ const texY=((y-topY)*invS)|0; if(texY<0||texY>=TEX) continue;
-          if(tY>=cd[y*W+stripe]+0.2) continue;   // per-pixel: stairs/walls in front hide the covered part
-          const c=this.tap(s.tex,texX,texY); if((c&0xFF000000)===0) continue;
-          this.px[y*W+stripe]=this.fog(c,tY);
+          if(tY>=cd[y*W+stripe]+0.15) continue;
+          const c=this.tap(s.tex,texX,texY); const ca=(c>>>24);
+          if(ca<12) continue;
+          const k=(ca/255)*alpha;
+          const idx=y*W+stripe, o=this.px[idx];
+          const src=this.fog(c, tY*0.55);
+          this.px[idx]=0xFF000000
+            | (this.clamp8(((o>>16)&0xFF)*(1-k)+((src>>16)&0xFF)*k)<<16)
+            | (this.clamp8(((o>>8)&0xFF)*(1-k)+((src>>8)&0xFF)*k)<<8)
+            |  this.clamp8((o&0xFF)*(1-k)+(src&0xFF)*k);
         }
       }
     }
   }
 
-  // ---- 3D polygon meshes (gathered, depth-sorted, wall-occluded) ----------
+  // ---- 3D polygon meshes ---------------------------------------------------
   renderMeshes(){
-    this.mdepth.fill(1e30);    // reset per-pixel mesh depth so faces occlude each other correctly
+    this.mdepth.fill(1e30);
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle);
-    const LX=0.35,LY=0.28,LZ=0.9, LL=Math.hypot(LX,LY,LZ);
+    const LX=0.42,LY=-0.30,LZ=0.86, LL=Math.hypot(LX,LY,LZ);
     const tris=[];
     for(const m of this.meshes){
-      if(m.isPlayer && !this.thirdPerson) continue;   // hide the avatar in 1st person
+      if(m.hidden) continue;
+      const cdx=m.pos[0]-p.x, cdy=m.pos[1]-p.y, cdz=m.pos[2]-eyeZ;
+      const cDepth=cdx*dirX+cdy*dirY;
+      const cr=(m.cullR||2)*m.scale;
+      if(cDepth<-cr-1) continue;
+      const cDist=Math.hypot(cdx,cdy,cdz);
+      if(cDist>52+cr) continue;
+      // a floater drifting through the camera would otherwise smear one enormous
+      // half-clipped face across the whole view
+      if(!m.isShip && cDist<cr*0.95) continue;
       const R=eulerMat(m.rot[0],m.rot[1],m.rot[2]);
       const V=m.verts.map(v=>{
         const lx=v[0]*m.scale,ly=v[1]*m.scale,lz=v[2]*m.scale;
@@ -886,95 +1202,501 @@ class Engine {
         return { wx,wy,wz, depth, sx:W/2*(1+right/(T*depth)), sy:hor-(wz-eyeZ)/depth*H };
       });
       for(const fc of m.faces){
-        // near-plane clip: reject the face if ANY of its vertices are too close
-        // to / behind the camera. Faces can have 4+ verts (box quads); checking
-        // only the first 3 let a 4th clipped vertex slip into the fan-triangle
-        // unclipped, sending its depth toward 0 and blowing up 1/depth into the
-        // rainbow-static garbage seen when standing close to a large flat mesh.
-        let nearClipped=false;
-        for(const ii of fc.i){ if(V[ii].depth<=0.25){ nearClipped=true; break; } }
-        if(nearClipped) continue;
+        let clipped=false;
+        for(const ii of fc.i){ if(V[ii].depth<=0.25){ clipped=true; break; } }
+        if(clipped) continue;
         const a=V[fc.i[0]],b=V[fc.i[1]],c=V[fc.i[2]];
         const nx=(b.wy-a.wy)*(c.wz-a.wz)-(b.wz-a.wz)*(c.wy-a.wy);
         const ny=(b.wz-a.wz)*(c.wx-a.wx)-(b.wx-a.wx)*(c.wz-a.wz);
         const nz=(b.wx-a.wx)*(c.wy-a.wy)-(b.wy-a.wy)*(c.wx-a.wx);
         const mx=(a.wx+b.wx+c.wx)/3,my=(a.wy+b.wy+c.wy)/3,mz=(a.wz+b.wz+c.wz)/3;
         if(m.cull && nx*(mx-p.x)+ny*(my-p.y)+nz*(mz-eyeZ)>0) continue;
-        const nl=Math.hypot(nx,ny,nz)||1;
-        const lit=0.64+0.36*Math.max(0,(nx*LX+ny*LY+nz*LZ)/(nl*LL));
-        const col=[fc.c[0]*lit,fc.c[1]*lit,fc.c[2]*lit];
+        let col;
+        if(m.glow) col=[fc.c[0],fc.c[1],fc.c[2]];
+        else { const nl=Math.hypot(nx,ny,nz)||1;
+          const lit=0.42+0.58*Math.max(0,(nx*LX+ny*LY+nz*LZ)/(nl*LL));
+          col=[fc.c[0]*lit,fc.c[1]*lit,fc.c[2]*lit]; }
         const pts=fc.i.map(k=>V[k]);
         const depth=pts.reduce((s,q)=>s+q.depth,0)/pts.length;
-        for(let t=1;t<pts.length-1;t++) tris.push({a:pts[0],b:pts[t],c:pts[t+1],col,depth});
+        for(let t=1;t<pts.length-1;t++) tris.push({a:pts[0],b:pts[t],c:pts[t+1],col,depth,glow:m.glow});
       }
     }
     tris.sort((u,v)=>v.depth-u.depth);
-    for(const t of tris) this.fillTri(t.a,t.b,t.c,t.col);
+    for(const t of tris) this.fillTri(t.a,t.b,t.c,t.col,t.glow);
   }
-  fillTri(a,b,c,col){
+  // Barycentric fill with the edge functions stepped incrementally instead of
+  // re-evaluated per pixel — a big flat face (a station solar wing filling half
+  // the screen) was costing three multiplies per pixel for no reason.
+  fillTri(a,b,c,col,glow){
     const W=this.W,H=this.H;
     const minX=Math.max(0,Math.floor(Math.min(a.sx,b.sx,c.sx))), maxX=Math.min(W-1,Math.ceil(Math.max(a.sx,b.sx,c.sx)));
     const minY=Math.max(0,Math.floor(Math.min(a.sy,b.sy,c.sy))), maxY=Math.min(H-1,Math.ceil(Math.max(a.sy,b.sy,c.sy)));
+    if(maxX<minX||maxY<minY) return;
     const area=(b.sx-a.sx)*(c.sy-a.sy)-(b.sy-a.sy)*(c.sx-a.sx); if(Math.abs(area)<1e-6) return;
-    const inv=1/area, iza=1/a.depth,izb=1/b.depth,izc=1/c.depth;
-    for(let y=minY;y<=maxY;y++) for(let x=minX;x<=maxX;x++){
-      const fx=x+0.5,fy=y+0.5;
-      const w0=((b.sx-fx)*(c.sy-fy)-(b.sy-fy)*(c.sx-fx))*inv;
-      const w1=((c.sx-fx)*(a.sy-fy)-(c.sy-fy)*(a.sx-fx))*inv;
-      const w2=1-w0-w1; if(w0<0||w1<0||w2<0) continue;
-      const z=1/(w0*iza+w1*izb+w2*izc);
-      if(!(z>0)) continue;
-      const idx=y*W+x;
-      if(z>=this.cdepth[idx]+0.2) continue;      // per-pixel: stairs/walls in front hide the covered part (bias lets it rest on its own floor)
-      if(z>=this.mdepth[idx]) continue;          // occluded by a nearer mesh face
-      this.mdepth[idx]=z;
-      this.px[idx]=this.fog2(col,z);
+    const inv=1/area, iza=1/a.depth, izb=1/b.depth, izc=1/c.depth;
+    const fx0=minX+0.5, fy0=minY+0.5;
+    // w0 and w1 are affine in (x,y): value at the first pixel plus constant steps
+    const w0dx=(b.sy-c.sy)*inv, w0dy=(c.sx-b.sx)*inv;
+    const w1dx=(c.sy-a.sy)*inv, w1dy=(a.sx-c.sx)*inv;
+    let w0r=((b.sx-fx0)*(c.sy-fy0)-(b.sy-fy0)*(c.sx-fx0))*inv;
+    let w1r=((c.sx-fx0)*(a.sy-fy0)-(c.sy-fy0)*(a.sx-fx0))*inv;
+    const px=this.px, cd=this.cdepth, md=this.mdepth;
+    for(let y=minY;y<=maxY;y++, w0r+=w0dy, w1r+=w1dy){
+      let w0=w0r, w1=w1r, row=y*W;
+      for(let x=minX;x<=maxX;x++, w0+=w0dx, w1+=w1dx){
+        if(w0<0||w1<0) continue;
+        const w2=1-w0-w1; if(w2<0) continue;
+        const z=1/(w0*iza+w1*izb+w2*izc);
+        if(!(z>0)) continue;
+        const idx=row+x;
+        if(z>=cd[idx]+0.15 || z>=md[idx]) continue;
+        md[idx]=z;
+        px[idx]= glow ? this.fogG(col,z) : this.fogRGB(col,z);
+      }
     }
   }
 
   // ---- pixel helpers (0xAABBGGRR) -----------------------------------------
   tap(t,x,y){ const i=((y&(TEX-1))*TEX+(x&(TEX-1)))*4,d=t.data; return (d[i+3]<<24)|(d[i+2]<<16)|(d[i+1]<<8)|d[i]; }
-  // clamp8: any stray huge/NaN value (e.g. from a degenerate depth upstream)
-  // gets pinned into a valid byte instead of `|0` truncation wrapping it into
-  // arbitrary bits — that wraparound was the rainbow-static bug's last step
   clamp8(v){ return v!==v ? 0 : v<0 ? 0 : v>255 ? 255 : v|0; }
-  fog(c,dist){ const f=Math.exp(-Math.max(0,dist)*0.04); const r=c&0xFF,g=(c>>8)&0xFF,b=(c>>16)&0xFF,a=c&0xFF000000;
-    return a|(this.clamp8(b*f+FOG[2]*(1-f))<<16)|(this.clamp8(g*f+FOG[1]*(1-f))<<8)|this.clamp8(r*f+FOG[0]*(1-f)); }
-  fog2(rgb,dist){ const f=Math.exp(-Math.max(0,dist)*0.04);
-    return 0xFF000000|(this.clamp8(rgb[2]*f+FOG[2]*(1-f))<<16)|(this.clamp8(rgb[1]*f+FOG[1]*(1-f))<<8)|this.clamp8(rgb[0]*f+FOG[0]*(1-f)); }
-  shade(c,f){ return (c&0xFF000000)|((((c>>16&0xFF)*f)|0)<<16)|((((c>>8&0xFF)*f)|0)<<8)|(((c&0xFF)*f)|0); }
+  fog(c,dist){ const f=fogF(dist), n=1-f;
+    return 0xFF000000|(this.clamp8(((c>>16)&0xFF)*f+FOG[2]*n)<<16)
+                     |(this.clamp8(((c>>8)&0xFF)*f+FOG[1]*n)<<8)
+                     | this.clamp8((c&0xFF)*f+FOG[0]*n); }
+  fogRGB(rgb,dist){ const f=fogF(dist), n=1-f;
+    return 0xFF000000|(this.clamp8(rgb[2]*f+FOG[2]*n)<<16)|(this.clamp8(rgb[1]*f+FOG[1]*n)<<8)|this.clamp8(rgb[0]*f+FOG[0]*n); }
+  fogG(rgb,dist){ const f=fogF(dist*0.35);
+    return 0xFF000000|(this.clamp8(rgb[2]*f)<<16)|(this.clamp8(rgb[1]*f)<<8)|this.clamp8(rgb[0]*f); }
+  shade(c,f){ return 0xFF000000|((((c>>16&0xFF)*f)|0)<<16)|((((c>>8&0xFF)*f)|0)<<8)|(((c&0xFF)*f)|0); }
+}
+function insideRock(x,y,z){
+  const cx=x|0, cy=y|0;
+  if(cx<0||cy<0||cx>=GW||cy>=GH) return false;
+  const c=C[cy][cx]; if(c>=SKY) return false;
+  return z < c+0.35 && z > F[cy][cx]-0.35;
 }
 const engine=new Engine();
-window.__ray=engine;
+window.__orebelt=engine;
 
 // ============================================================================
-//  INPUT · PHYSICS · LOOP
+//  SHIP · ECONOMY · TOOLS
+// ============================================================================
+const TOOLS=[
+  { id:"DRILL", col:[255,176,72] },
+  { id:"LASER", col:[128,240,255] },
+  { id:"BOMB",  col:[255,104,88] },
+];
+const UPGR=[
+  { k:"drill",  n:"DRILL HEAD",  d:"bore rate + bite radius" },
+  { k:"laser",  n:"CUTTING BEAM",d:"melt rate + range" },
+  { k:"cargo",  n:"ORE HOLD",    d:"+45 units of capacity" },
+  { k:"hull",   n:"HULL PLATE",  d:"+45 structural integrity" },
+  { k:"engine", n:"THRUSTERS",   d:"thrust + fuel reserve" },
+  { k:"ord",    n:"ORDNANCE",    d:"+2 charges, bigger blast" },
+];
+const SHIP={
+  x:STATION.x+5, y:STATION.y+7, z:STATION.z-1.0,
+  vx:0, vy:0, vz:0, angle:Math.PI*0.5, pitch:0, roll:0,
+  tool:0, hull:100, fuel:100, energy:100, heat:0, bombs:4,
+  credits:0, cargo:{}, cargoN:0, docked:false, dead:false,
+  lv:{drill:1,laser:1,cargo:1,hull:1,engine:1,ord:1},
+  damp:true, aimProgress:0, firing:false, mined:0,
+};
+const stat={
+  get maxHull(){ return 100+45*(SHIP.lv.hull-1); },
+  get maxFuel(){ return 100+35*(SHIP.lv.engine-1); },
+  get maxCargo(){ return 60+45*(SHIP.lv.cargo-1); },
+  get maxBombs(){ return 4+2*(SHIP.lv.ord-1); },
+  get thrust(){ return 15+4.5*(SHIP.lv.engine-1); },
+  get drillRate(){ return 1.0+0.65*(SHIP.lv.drill-1); },
+  // a bite must be wider than the rig or the bore pinches shut around it
+  get drillR(){ return 1.06+0.05*(SHIP.lv.drill-1); },
+  get laserRate(){ return 1.0+0.7*(SHIP.lv.laser-1); },
+  get laserRange(){ return 12+2.5*(SHIP.lv.laser-1); },
+  get blastR(){ return 2.4+0.42*(SHIP.lv.ord-1); },
+};
+const upCost=(k)=>Math.round(420*Math.pow(SHIP.lv[k],1.85));
+
+// ---- cargo -----------------------------------------------------------------
+function addOre(type,units){
+  const free=stat.maxCargo-SHIP.cargoN;
+  if(free<=0.01){ toast("HOLD FULL — DOCK TO SELL"); return 0; }
+  const take=Math.min(free,units);
+  SHIP.cargo[type]=(SHIP.cargo[type]||0)+take;
+  SHIP.cargoN+=take; SHIP.mined+=take;
+  return take;
+}
+function sellCargo(){
+  let cr=0, lines=[];
+  for(const k in SHIP.cargo){
+    const u=SHIP.cargo[k]; if(u<0.01) continue;
+    const o=ORES[k-1], v=Math.round(u*o.price);
+    cr+=v; lines.push(`${o.name} ×${u.toFixed(1)} → ${v} cr`);
+    if(contract && +k===contract.type){ contract.done+=u; }
+  }
+  SHIP.cargo={}; SHIP.cargoN=0; SHIP.credits+=cr;
+  return {cr,lines};
+}
+
+// ---- contracts -------------------------------------------------------------
+let contract=null;
+function newContract(){
+  const t=1+Math.floor(rnd(0,5));
+  const need=Math.round(rnd(10,34)/(1+ORES[t-1].price/40));
+  contract={ type:t, need, done:0, reward:Math.round(need*ORES[t-1].price*1.7)+200 };
+}
+newContract();
+
+// ---- entities: ore, bombs, blasts, particles -------------------------------
+const bombs=[], blasts=[];
+function spawnOre(x,y,z,type,units){
+  if(units<=0.02) return;
+  const n=Math.min(4,1+Math.floor(units/3.5));
+  for(let i=0;i<n;i++){
+    if(sprites.length>190) break;
+    sprites.push({ kind:"ore", x:x+rnd(-.5,.5), y:y+rnd(-.5,.5), z:z+rnd(-.4,.4),
+      vx:rnd(-1.6,1.6), vy:rnd(-1.6,1.6), vz:rnd(-1.2,1.2),
+      h:0.34+Math.min(0.3,units*0.02), tex:SPR.gem[type-1], type, units:units/n, life:26, a:1 });
+  }
+}
+function puff(x,y,z,scale,tex,life){
+  if(sprites.length>230) return;
+  sprites.push({ kind:"fx", x,y,z, vx:rnd(-.7,.7),vy:rnd(-.7,.7),vz:rnd(-.5,.9),
+    h:scale, tex:tex||SPR.puff, life:life||0.6, t:0, a:1, grow:rnd(1.6,3.0) });
+}
+function detonate(x,y,z,power){
+  const r=stat.blastR*power;
+  const got=carveSphere(x,y,z,r,0.85);
+  for(let i=0;i<14;i++) puff(x+rnd(-r,r)*.5,y+rnd(-r,r)*.5,z+rnd(-r,r)*.5, r*rnd(.7,1.4), SPR.puff, rnd(.5,1.1));
+  blasts.push({ x,y,z, r:0.4, max:r*1.5, t:0,
+    mesh:(()=>{ const m=makeMesh(()=>sphere(0,0,0,1,1,1,10,7,[255,214,150],0),
+      {pos:[x,y,z],scale:0.3,glow:true,cull:false,cullR:1.4}); meshes.push(m); return m; })() });
+  // shove and hurt anything close
+  const d=Math.hypot(SHIP.x-x,SHIP.y-y,SHIP.z-z);
+  if(d<r+3.2){
+    const k=1-d/(r+3.2);
+    SHIP.vx+=(SHIP.x-x)/(d||1)*k*16; SHIP.vy+=(SHIP.y-y)/(d||1)*k*16; SHIP.vz+=(SHIP.z-z)/(d||1)*k*10;
+    if(d<r+1.4) hurt(k*46,"BLAST");
+    engine.shake=Math.max(engine.shake,k*0.5);
+  }
+  engine.flash=Math.max(engine.flash,clamp(0.9-d*0.08,0,0.7));
+  for(let i=drifts.length-1;i>=0;i--){ const dr=drifts[i];
+    if(Math.hypot(dr.x-x,dr.y-y,dr.z-z)<r+dr.rad+1.2) breakDrift(i); }
+  sfx.boom();
+  return got;
+}
+function breakDrift(i){
+  const d=drifts[i];
+  spawnOre(d.x,d.y,d.z,d.ore, d.rad*d.rad*4.5*d.rich);
+  for(let k=0;k<5;k++) puff(d.x+rnd(-1,1),d.y+rnd(-1,1),d.z+rnd(-1,1), d.rad*1.5);
+  const mi=meshes.indexOf(d.mesh); if(mi>=0) meshes.splice(mi,1);
+  drifts.splice(i,1);
+  setTimeout(spawnDrift, 9000);
+}
+
+// ---- aim ray ---------------------------------------------------------------
+function aimDir(){
+  const s=SHIP, slope=s.pitch/RES_H;
+  const n=Math.hypot(1,slope);
+  return [Math.cos(s.angle)/n, Math.sin(s.angle)/n, slope/n];
+}
+function aimRay(range){
+  const s=SHIP, [dx,dy,dz]=aimDir();
+  const ox=s.x, oy=s.y, oz=s.z;
+  for(let t=0.55;t<range;t+=0.11){
+    const x=ox+dx*t, y=oy+dy*t, z=oz+dz*t;
+    for(let i=0;i<drifts.length;i++){ const d=drifts[i];
+      const ax=x-d.x, ay=y-d.y, az=z-d.z;
+      if(ax*ax+ay*ay+az*az < d.rad*d.rad) return {t,x,y,z,drift:i}; }
+    if(rockAt(x,y,z)){
+      const cx=x|0, cy=y|0;
+      return {t,x,y,z,cx,cy, ore:(cx>=0&&cy>=0&&cx<GW&&cy<GH)?ORE[cy][cx]:0,
+              rich:(cx>=0&&cy>=0&&cx<GW&&cy<GH)?RICH[cy][cx]/255:0,
+              hard:(cx>=0&&cy>=0&&cx<GW&&cy<GH)?HRD[cy][cx]/100:1,
+              rt:(cx>=0&&cy>=0&&cx<GW&&cy<GH)?RT[cy][cx]:0 };
+    }
+  }
+  return null;
+}
+
+// ---- the three tools -------------------------------------------------------
+let beamTimer=0;
+// Cut progress is remembered PER CELL, not just for the cell under the sights.
+// Boring forward makes the aim point drift across neighbouring cells constantly,
+// and a single-slot tracker threw the progress away every time it did.
+const mineDmg=new Map();
+function chip(key,amount,need){
+  let e=mineDmg.get(key);
+  if(!e){ e={v:0,idle:0}; mineDmg.set(key,e); }
+  e.v+=amount; e.idle=0;
+  if(e.v>=need){ mineDmg.delete(key); return {done:true,p:1}; }
+  return {done:false,p:e.v/need};
+}
+function ageMineDmg(dt){
+  for(const [k,e] of mineDmg){ e.idle+=dt; if(e.idle>5) mineDmg.delete(k); }
+}
+function useTool(dt){
+  const s=SHIP;
+  if(s.tool===0) drill(dt);
+  else if(s.tool===1) laser(dt);
+}
+function drill(dt){
+  const s=SHIP, hit=aimRay(2.2);
+  if(!hit){ s.aimProgress=0; return; }
+  sfx.drill(true);
+  if(hit.drift!==undefined){
+    const d=drifts[hit.drift]; d.hp-=42*stat.drillRate*dt;
+    if(Math.random()<dt*22) puff(hit.x,hit.y,hit.z,0.5,SPR.spark,0.28);
+    if(d.hp<=0) breakDrift(hit.drift);
+    return;
+  }
+  const r=chip("D"+hit.cx+","+hit.cy, dt*stat.drillRate, 0.60*hit.hard);
+  s.aimProgress=r.p;
+  if(Math.random()<dt*30) puff(hit.x,hit.y,hit.z, 0.42, SPR.spark, 0.26);
+  engine.shake=Math.max(engine.shake,0.012);
+  if(r.done){
+    carveSphere(hit.x,hit.y,hit.z, stat.drillR, 1.0);
+    s.aimProgress=0;
+    for(let i=0;i<3;i++) puff(hit.x,hit.y,hit.z,0.7,SPR.puff,0.35);
+  }
+}
+function laser(dt){
+  const s=SHIP;
+  if(s.heat>=100||s.energy<=1){ s.aimProgress=0; return; }
+  s.energy=Math.max(0,s.energy-26*dt);
+  s.heat=Math.min(100,s.heat+30*dt);
+  const range=stat.laserRange;
+  const hit=aimRay(range);
+  const [dx,dy,dz]=aimDir();
+  const len=hit?hit.t:range;
+  showBeam(len);
+  sfx.laser(true);
+  if(!hit){ s.aimProgress=0; return; }
+  if(Math.random()<dt*40) puff(hit.x,hit.y,hit.z,0.4,SPR.zap,0.22);
+  if(hit.drift!==undefined){
+    const d=drifts[hit.drift]; d.hp-=66*stat.laserRate*dt;
+    if(d.hp<=0) breakDrift(hit.drift);
+    return;
+  }
+  const r=chip("L"+hit.cx+","+hit.cy, dt*stat.laserRate, 0.55*hit.hard);
+  s.aimProgress=r.p;
+  if(r.done){
+    carveSphere(hit.x,hit.y,hit.z, 0.86, 0.62);      // fast, but it burns some off
+    s.aimProgress=0;
+    puff(hit.x,hit.y,hit.z,0.8,SPR.puff,0.3);
+  }
+}
+// Re-aim the beam by rebuilding its verts against an orthonormal frame around the
+// sight line — the engine's fixed euler order can't express "yaw then pitch".
+function showBeam(len){
+  const s=SHIP, [dx,dy,dz]=aimDir();
+  beamMesh.hidden=false; beamTimer=0.06;
+  beamMesh.pos[0]=s.x; beamMesh.pos[1]=s.y; beamMesh.pos[2]=s.z-0.10;
+  const up = Math.abs(dz)>0.94 ? [1,0,0] : [0,0,1];
+  let rx=dy*up[2]-dz*up[1], ry=dz*up[0]-dx*up[2], rz=dx*up[1]-dy*up[0];
+  const rl=Math.hypot(rx,ry,rz)||1; rx/=rl; ry/=rl; rz/=rl;
+  const ux=ry*dz-rz*dy, uy=rz*dx-rx*dz, uz=rx*dy-ry*dx;
+  const w=(0.05+Math.random()*0.035)/0.035;
+  beamMesh.verts=beamBase.verts.map(([x,y,z])=>{
+    const yy=y*w, zz=z*w;
+    return [ dx*x*len + rx*yy + ux*zz, dy*x*len + ry*yy + uy*zz, dz*x*len + rz*yy + uz*zz ];
+  });
+}
+
+function throwBomb(){
+  const s=SHIP; if(s.bombs<=0){ toast("NO CHARGES"); return; }
+  s.bombs--;
+  const [dx,dy,dz]=aimDir();
+  bombs.push({ x:s.x+dx*1.1, y:s.y+dy*1.1, z:s.z+dz*1.1,
+    vx:s.vx+dx*15, vy:s.vy+dy*15, vz:s.vz+dz*15, fuse:2.2,
+    mesh:(()=>{ const m=makeMesh(assetBomb,{pos:[s.x,s.y,s.z],cullR:0.4}); meshes.push(m); return m; })() });
+  sfx.thunk();
+}
+
+// ---- damage / death --------------------------------------------------------
+let flashT=0;
+function hurt(n,why){
+  if(SHIP.dead) return;
+  SHIP.hull-=n; flashT=0.35;
+  document.getElementById("flash").style.opacity=Math.min(.55,n/50);
+  if(SHIP.hull<=0){ SHIP.hull=0; die(why); }
+}
+function die(){
+  const lost=SHIP.cargoN;
+  SHIP.dead=true; SHIP.cargo={}; SHIP.cargoN=0;
+  detonate(SHIP.x,SHIP.y,SHIP.z,0.5);
+  document.getElementById("deadBody").innerHTML=
+    `<div class="row k"><span>ORE LOST IN THE WRECK</span><span class="p">${lost.toFixed(1)} units</span></div>`+
+    `<div class="row k"><span>SALVAGE FEE</span><span class="p">−${Math.min(SHIP.credits,300)} cr</span></div>`+
+    `<div class="row k"><span>CREDITS REMAINING</span><span class="p">${Math.max(0,SHIP.credits-300)} cr</span></div>`;
+  SHIP.credits=Math.max(0,SHIP.credits-300);
+  document.getElementById("dead").classList.add("show");
+}
+function respawn(){
+  SHIP.dead=false; SHIP.hull=stat.maxHull; SHIP.fuel=stat.maxFuel;
+  SHIP.energy=100; SHIP.heat=0; SHIP.bombs=stat.maxBombs;
+  SHIP.x=STATION.x+5; SHIP.y=STATION.y+7; SHIP.z=STATION.z-1;
+  SHIP.vx=SHIP.vy=SHIP.vz=0; SHIP.roll=0; SHIP.pitch=0;
+  document.getElementById("dead").classList.remove("show");
+  document.getElementById("flash").style.opacity=0;
+}
+
+// ---- docking ---------------------------------------------------------------
+function nearStation(){ return Math.hypot(SHIP.x-STATION.x,SHIP.y-STATION.y,SHIP.z-STATION.z)<5.4; }
+function dock(){
+  if(SHIP.docked) return;
+  const {cr,lines}=sellCargo();
+  SHIP.docked=true;
+  SHIP.hull=stat.maxHull; SHIP.fuel=stat.maxFuel; SHIP.energy=100; SHIP.heat=0;
+  SHIP.bombs=stat.maxBombs;
+  SHIP.vx=SHIP.vy=SHIP.vz=0;
+  let bonus=0;
+  if(contract && contract.done>=contract.need){ bonus=contract.reward; SHIP.credits+=bonus; newContract(); }
+  sfx.dock();
+  renderDock(cr,lines,bonus);
+  document.getElementById("dock").classList.add("show");
+}
+function undock(){
+  SHIP.docked=false;
+  document.getElementById("dock").classList.remove("show");
+  SHIP.z=STATION.z-1.4; SHIP.vz=-2;
+}
+function renderDock(cr,lines,bonus){
+  const b=document.getElementById("dockBody");
+  let h="";
+  h+=`<div class="row k"><span>ORE SOLD</span><span class="p">+${cr||0} cr</span></div>`;
+  if(lines&&lines.length) h+=lines.map(l=>`<div class="row"><span>${l}</span></div>`).join("");
+  if(bonus) h+=`<div class="row k"><span>CONTRACT COMPLETE</span><span class="p">+${bonus} cr</span></div>`;
+  h+=`<div class="row k"><span>HULL · FUEL · CHARGES RESTORED</span><span class="lv">OK</span></div>`;
+  if(contract) h+=`<div class="row k"><span>CONTRACT — deliver ${contract.need} ${ORES[contract.type-1].name}</span>`+
+                  `<span class="lv">${Math.min(contract.done,contract.need).toFixed(0)}/${contract.need}</span></div>`;
+  h+=`<div style="margin:10px 0 5px;color:#7f9db0;letter-spacing:.18em">UPGRADES — BALANCE ${SHIP.credits} CR</div>`;
+  UPGR.forEach((u,i)=>{
+    const lv=SHIP.lv[u.k], c=upCost(u.k), aff=SHIP.credits>=c && lv<5;
+    h+=`<div class="row ${aff?'k':''}"><span>${i+1}. ${u.n} <span style="color:#6d8ea3">${u.d}</span></span>`+
+       `<span class="lv">Lv${lv}${lv<5?` · <span class="p">${c} cr</span>`:` · MAX`}</span></div>`;
+  });
+  b.innerHTML=h;
+}
+function buyUpgrade(i){
+  const u=UPGR[i]; if(!u) return;
+  const lv=SHIP.lv[u.k]; if(lv>=5){ toast("ALREADY MAXED"); return; }
+  const c=upCost(u.k);
+  if(SHIP.credits<c){ toast("INSUFFICIENT CREDITS"); return; }
+  SHIP.credits-=c; SHIP.lv[u.k]++;
+  SHIP.hull=stat.maxHull; SHIP.fuel=stat.maxFuel; SHIP.bombs=stat.maxBombs;
+  sfx.buy(); renderDock(0,[],0);
+}
+
+// ============================================================================
+//  AUDIO — everything synthesised, no assets
+// ============================================================================
+const sfx=(()=>{
+  let ac=null, drillG=null, drillS=null, laserG=null, laserO=null, on=false;
+  let drillWant=false, laserWant=false;
+  function init(){
+    if(ac) return;
+    try{ ac=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; }
+    const nb=ac.createBuffer(1, ac.sampleRate*2, ac.sampleRate);
+    const d=nb.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+    drillS=ac.createBufferSource(); drillS.buffer=nb; drillS.loop=true;
+    const bp=ac.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=430; bp.Q.value=1.6;
+    drillG=ac.createGain(); drillG.gain.value=0;
+    drillS.connect(bp); bp.connect(drillG); drillG.connect(ac.destination); drillS.start();
+    laserO=ac.createOscillator(); laserO.type="sawtooth"; laserO.frequency.value=180;
+    const lf=ac.createBiquadFilter(); lf.type="lowpass"; lf.frequency.value=1400;
+    laserG=ac.createGain(); laserG.gain.value=0;
+    laserO.connect(lf); lf.connect(laserG); laserG.connect(ac.destination); laserO.start();
+    on=true;
+  }
+  function blip(f0,f1,dur,type,vol){
+    if(!on) return;
+    const o=ac.createOscillator(), g=ac.createGain();
+    o.type=type||"square"; o.frequency.setValueAtTime(f0,ac.currentTime);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20,f1),ac.currentTime+dur);
+    g.gain.setValueAtTime(vol||0.09,ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0008,ac.currentTime+dur);
+    o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime+dur+0.02);
+  }
+  return {
+    init,
+    frame(dt){
+      if(!on) return;
+      const dt2=Math.min(1,dt*12);
+      drillG.gain.value += ((drillWant?0.055:0)-drillG.gain.value)*dt2;
+      laserG.gain.value += ((laserWant?0.035:0)-laserG.gain.value)*dt2;
+      if(laserWant) laserO.frequency.value=170+Math.sin(performance.now()*0.02)*40;
+      drillWant=false; laserWant=false;
+    },
+    drill(v){ drillWant=v; },
+    laser(v){ laserWant=v; },
+    boom(){ if(!on) return;
+      const src=ac.createBufferSource(), nb=ac.createBuffer(1,ac.sampleRate*0.8,ac.sampleRate);
+      const d=nb.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,2.2);
+      src.buffer=nb; const lp=ac.createBiquadFilter(); lp.type="lowpass";
+      lp.frequency.setValueAtTime(1800,ac.currentTime); lp.frequency.exponentialRampToValueAtTime(90,ac.currentTime+0.7);
+      const g=ac.createGain(); g.gain.value=0.32; g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.8);
+      src.connect(lp); lp.connect(g); g.connect(ac.destination); src.start();
+      blip(90,26,0.5,"sine",0.2);
+    },
+    pick(){ blip(760,1500,0.09,"square",0.05); },
+    thunk(){ blip(260,90,0.13,"triangle",0.09); },
+    hit(){ blip(180,60,0.18,"sawtooth",0.12); },
+    dock(){ blip(340,520,0.16,"sine",0.09); setTimeout(()=>blip(520,700,0.2,"sine",0.08),110); },
+    buy(){ blip(620,980,0.12,"square",0.07); },
+  };
+})();
+
+// ============================================================================
+//  INPUT
 // ============================================================================
 const keys={};
-const isMobile = (navigator.maxTouchPoints>0 || "ontouchstart" in window);
+const isMobile=(navigator.maxTouchPoints>0 || "ontouchstart" in window);
 if(isMobile) document.documentElement.classList.add("mobile");
-addEventListener("keydown",e=>{ keys[e.key.toLowerCase()]=true;
-  if(e.key.toLowerCase()==="m") showMini=!showMini;
-  if(e.key.toLowerCase()==="v") setView(!engine.thirdPerson);
-  if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(e.key.toLowerCase())) e.preventDefault();
+let started=false, showRadar=true, mouseFire=false;
+
+addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  keys[k]=true;
+  if(SHIP.docked){
+    if(k>="1"&&k<="6") buyUpgrade(+k-1);
+    if(k==="t") undock();
+    return;
+  }
+  if(SHIP.dead){ if(k==="r") respawn(); return; }
+  if(k==="1") SHIP.tool=0;
+  if(k==="2") SHIP.tool=1;
+  if(k==="3") SHIP.tool=2;
+  if(k==="m") showRadar=!showRadar;
+  if(k==="v") setView(!engine.thirdPerson);
+  if(k==="x"){ SHIP.damp=!SHIP.damp; toast(SHIP.damp?"DAMPENERS ON":"DAMPENERS OFF"); }
+  if(k==="t" && nearStation()) dock();
+  if(k==="f"&&SHIP.tool===2) throwBomb();
+  if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(k)) e.preventDefault();
 });
 addEventListener("keyup",e=>{ keys[e.key.toLowerCase()]=false; });
-addEventListener("blur",()=>{ for(const k in keys) keys[k]=false; });
+addEventListener("blur",()=>{ for(const k in keys) keys[k]=false; mouseFire=false; });
 
-const PITCH_MAX=RES_H*0.95;
 let pointerLocked=false;
-canvas.addEventListener("click",()=>{ if(!isMobile) canvas.requestPointerLock&&canvas.requestPointerLock(); });
+canvas.addEventListener("click",()=>{ if(!isMobile&&started) canvas.requestPointerLock&&canvas.requestPointerLock(); });
 document.addEventListener("pointerlockchange",()=>pointerLocked=(document.pointerLockElement===canvas));
-addEventListener("mousemove",e=>{ if(!pointerLocked)return; const p=engine.player;
-  p.angle+=e.movementX*0.0025; p.pitch=Math.max(-PITCH_MAX,Math.min(PITCH_MAX,p.pitch-e.movementY*1.5)); });
+addEventListener("mousemove",e=>{ if(!pointerLocked) return;
+  SHIP.angle+=e.movementX*0.0024;
+  SHIP.pitch=clamp(SHIP.pitch-e.movementY*1.5,-PITCH_MAX,PITCH_MAX); });
+addEventListener("mousedown",e=>{ if(!started||SHIP.docked||SHIP.dead) return;
+  if(e.button===0){ mouseFire=true; if(SHIP.tool===2) throwBomb(); }
+  if(e.button===2){ SHIP.tool=(SHIP.tool+1)%3; } });
+addEventListener("mouseup",e=>{ if(e.button===0) mouseFire=false; });
+addEventListener("contextmenu",e=>{ if(started) e.preventDefault(); });
+addEventListener("wheel",e=>{ if(!started||SHIP.docked) return;
+  SHIP.tool=(SHIP.tool+(e.deltaY>0?1:2))%3; },{passive:true});
 
-// ---- camera-mode toggle (1st / 3rd person): on-screen button + V key ----
 function setView(third){ engine.thirdPerson=!!third; const b=document.getElementById("viewToggle");
-  if(b){ b.textContent=third?"3RD":"1ST"; b.classList.toggle("on",!!third); } }
+  b.textContent=third?"3RD":"1ST"; b.classList.toggle("on",!!third); }
 document.getElementById("viewToggle").addEventListener("pointerdown",e=>{ e.preventDefault(); e.stopPropagation();
   setView(!engine.thirdPerson); e.currentTarget.blur(); });
 
-// ---- mobile twin-stick controls: left = move, right = look (touch devices only) ----
+// ---- mobile ----------------------------------------------------------------
 function mkStick(id){ const el=document.getElementById(id); return { el, knob:el.querySelector(".knob"), id:null, vx:0, vy:0 }; }
 const moveStick=mkStick("moveStick"), lookStick=mkStick("lookStick");
 function stickSet(s,t){ const r=s.el.getBoundingClientRect(), R=r.width/2;
@@ -982,102 +1704,325 @@ function stickSet(s,t){ const r=s.el.getBoundingClientRect(), R=r.width/2;
   s.vx=nx*(m/R); s.vy=ny*(m/R); s.knob.style.transform=`translate(${nx*m}px,${ny*m}px)`; }
 function stickEnd(s){ s.id=null; s.vx=0; s.vy=0; s.knob.style.transform="translate(0,0)"; }
 function inStick(s,t){ const r=s.el.getBoundingClientRect(); return t.clientX>=r.left&&t.clientX<=r.right&&t.clientY>=r.top&&t.clientY<=r.bottom; }
+const touchBtn={up:false,dn:false,fire:false};
 if(isMobile){
   addEventListener("touchstart",e=>{ for(const t of e.changedTouches){
-    if(moveStick.id===null && inStick(moveStick,t)){ moveStick.id=t.identifier; stickSet(moveStick,t); e.preventDefault(); }
-    else if(lookStick.id===null && inStick(lookStick,t)){ lookStick.id=t.identifier; stickSet(lookStick,t); e.preventDefault(); }
-  } },{passive:false});
+    if(moveStick.id===null&&inStick(moveStick,t)){ moveStick.id=t.identifier; stickSet(moveStick,t); e.preventDefault(); }
+    else if(lookStick.id===null&&inStick(lookStick,t)){ lookStick.id=t.identifier; stickSet(lookStick,t); e.preventDefault(); }
+  }},{passive:false});
   addEventListener("touchmove",e=>{ let used=false; for(const t of e.changedTouches){
     if(t.identifier===moveStick.id){ stickSet(moveStick,t); used=true; }
     if(t.identifier===lookStick.id){ stickSet(lookStick,t); used=true; } }
     if(used) e.preventDefault(); },{passive:false});
-  const endTouch=e=>{ for(const t of e.changedTouches){
+  const end=e=>{ for(const t of e.changedTouches){
     if(t.identifier===moveStick.id) stickEnd(moveStick);
     if(t.identifier===lookStick.id) stickEnd(lookStick); } };
-  addEventListener("touchend",endTouch); addEventListener("touchcancel",endTouch);
+  addEventListener("touchend",end); addEventListener("touchcancel",end);
+  const bind=(id,fn,up)=>{ const el=document.getElementById(id);
+    el.addEventListener("touchstart",e=>{ e.preventDefault(); e.stopPropagation(); fn(); },{passive:false});
+    el.addEventListener("touchend",e=>{ e.preventDefault(); e.stopPropagation(); up&&up(); },{passive:false}); };
+  bind("btnUp",()=>touchBtn.up=true,()=>touchBtn.up=false);
+  bind("btnDn",()=>touchBtn.dn=true,()=>touchBtn.dn=false);
+  bind("btnFire",()=>{ touchBtn.fire=true; if(SHIP.tool===2) throwBomb(); },()=>touchBtn.fire=false);
+  bind("btnTool",()=>SHIP.tool=(SHIP.tool+1)%3);
+  bind("btnDock",()=>{ if(SHIP.docked) undock(); else if(nearStation()) dock(); });
 }
 
 const intro=document.getElementById("intro");
-let started=false;
-intro.addEventListener("pointerdown",()=>{ intro.style.display="none"; started=true; if(!isMobile) canvas.requestPointerLock&&canvas.requestPointerLock(); });
+intro.addEventListener("pointerdown",()=>{ intro.style.display="none"; started=true;
+  sfx.init(); if(!isMobile) canvas.requestPointerLock&&canvas.requestPointerLock(); });
 
-const cellF=(x,y)=>{ const cx=x|0,cy=y|0; if(cx<0||cy<0||cx>=GW||cy>=GH) return WALL; return F[cy][cx]; };
-const cellC=(x,y)=>{ const cx=x|0,cy=y|0; if(cx<0||cy<0||cx>=GW||cy>=GH) return WALL; return C[cy][cx]; };
-function canEnter(nx,ny, standF, pz){
-  const nf=cellF(nx,ny), nc=cellC(nx,ny);
-  if(nf>=nc) return false;                       // solid
-  if(nc-nf<1.5) return false;                    // too low to fit
-  if(nf<=standF+STEP_UP) return true;            // walkable step
-  if(pz>=nf-0.05) return true;                   // jumping/falling in from above
-  return false;
-}
+// ============================================================================
+//  SIMULATION
+// ============================================================================
 function update(dt){
-  const p=engine.player;
-  const run=keys["shift"]?1.9:1.0, spd=3.0*run*dt, turn=2.4*dt;
-  const cos=Math.cos(p.angle),sin=Math.sin(p.angle);
-  let mx=0,my=0;
-  if(keys["w"]){mx+=cos*spd;my+=sin*spd;} if(keys["s"]){mx-=cos*spd;my-=sin*spd;}
-  if(keys["a"]){mx+=sin*spd;my-=cos*spd;} if(keys["d"]){mx-=sin*spd;my+=cos*spd;}
-  if(keys["arrowleft"])p.angle-=turn; if(keys["arrowright"])p.angle+=turn;
-  const ps=170*dt, rs=2.0*dt;
-  if(keys["arrowup"])p.pitch=Math.min(PITCH_MAX,p.pitch+ps);
-  if(keys["arrowdown"])p.pitch=Math.max(-PITCH_MAX,p.pitch-ps);
-  if(keys["q"])p.roll-=rs; if(keys["e"])p.roll+=rs; if(keys["r"]){p.pitch=0;p.roll=0;}
-  // mobile twin-stick: left = move (fwd/strafe), right = look (yaw/pitch)
-  if(moveStick.vx||moveStick.vy){ const f=-moveStick.vy, s=moveStick.vx; mx+=(cos*f-sin*s)*spd; my+=(sin*f+cos*s)*spd; }
-  if(lookStick.vx) p.angle+=lookStick.vx*turn;
-  if(lookStick.vy) p.pitch=Math.max(-PITCH_MAX,Math.min(PITCH_MAX,p.pitch-lookStick.vy*ps));
+  const s=SHIP;
+  if(s.docked||s.dead){ engine.shake*=0.9; return; }
 
-  const standF=p.grounded?cellF(p.x,p.y):p.z;
-  const px0=p.x, py0=p.y;
-  if(mx||my){
-    if(canEnter(p.x+mx,p.y,standF,p.z)) p.x+=mx;
-    if(canEnter(p.x,p.y+my,standF,p.z)) p.y+=my;
+  // ---- look ----
+  const turn=2.2*dt, ps=190*dt;
+  if(keys["arrowleft"]) s.angle-=turn;
+  if(keys["arrowright"]) s.angle+=turn;
+  if(keys["arrowup"]) s.pitch=Math.min(PITCH_MAX,s.pitch+ps);
+  if(keys["arrowdown"]) s.pitch=Math.max(-PITCH_MAX,s.pitch-ps);
+  if(lookStick.vx) s.angle+=lookStick.vx*turn*1.6;
+  if(lookStick.vy) s.pitch=clamp(s.pitch-lookStick.vy*ps*1.4,-PITCH_MAX,PITCH_MAX);
+  const rs=2.2*dt;
+  if(keys["q"]) s.roll-=rs; if(keys["e"]) s.roll+=rs;
+  if(keys["r"]){ s.roll*=0.82; s.pitch*=0.82; }
+  s.roll=clamp(s.roll,-1.2,1.2);
+
+  // ---- thrust (fly where you look) ----
+  const [ax,ay,az]=aimDir();
+  const boost=keys["shift"]?1.9:1.0;
+  const TH=stat.thrust*boost;
+  let tx=0,ty=0,tz=0, burning=false;
+  const fwd=(keys["w"]?1:0)-(keys["s"]?1:0) + (moveStick.vy?-moveStick.vy:0);
+  const str=(keys["d"]?1:0)-(keys["a"]?1:0) + (moveStick.vx?moveStick.vx:0);
+  const vert=((keys[" "]||keys["spacebar"]||touchBtn.up)?1:0)-((keys["c"]||keys["control"]||touchBtn.dn)?1:0);
+  if(fwd){ tx+=ax*fwd; ty+=ay*fwd; tz+=az*fwd; }
+  if(str){ tx+=-Math.sin(s.angle)*str; ty+=Math.cos(s.angle)*str; }
+  if(vert){ tz+=vert*0.9; }
+  const tl=Math.hypot(tx,ty,tz);
+  if(tl>0.001 && s.fuel>0){
+    burning=true;
+    const k=TH/tl*Math.min(1,tl);
+    s.vx+=tx*k*dt; s.vy+=ty*k*dt; s.vz+=tz*k*dt;
+    s.fuel=Math.max(0,s.fuel-(1.5+1.6*(boost-1))*Math.min(1,tl)*dt);
   }
-  // jump + gravity
-  if((keys[" "]||keys["spacebar"]) && p.grounded){ p.vz=JUMP; p.grounded=false; }
-  p.vz-=GRAV*dt; p.z+=p.vz*dt;
-  const gz=cellF(p.x,p.y);
-  if(p.z<=gz){ p.z=gz; p.vz=0; p.grounded=true; } else p.grounded=false;
+  // dampeners bleed off velocity so the rig stays flyable in a tunnel
+  const damp=s.damp?(burning?0.55:1.35):0.06;
+  const dk=Math.exp(-damp*dt);
+  s.vx*=dk; s.vy*=dk; s.vz*=dk;
+  // With the drill engaged the rig crawls. Without this the thrusters shove you
+  // through a fresh bite faster than the head can take the next one, and you
+  // punch out the far side of the rock having collected almost nothing.
+  const MAXV=(s.firing&&s.tool===0)?1.7:26;
+  const spd=Math.hypot(s.vx,s.vy,s.vz);
+  if(spd>MAXV){ const k=MAXV/spd; s.vx*=k; s.vy*=k; s.vz*=k; }
 
-  // walk-cycle animation: advance the stride by distance actually moved
-  const moved=Math.hypot(p.x-px0,p.y-py0);
-  engine.walkAmt += ((moved>1e-4?1:0)-engine.walkAmt)*Math.min(1,dt*12);
-  engine.walkPhase = (engine.walkPhase + moved*6.5) % (Math.PI*2);
+  // ---- collide & move, axis by axis ----
+  const R=0.36;
+  const step=(v,axis)=>{
+    const d=v*dt; if(!d) return;
+    let nx=s.x,ny=s.y,nz=s.z;
+    if(axis===0) nx+=d; else if(axis===1) ny+=d; else nz+=d;
+    if(!hitsRock(nx,ny,nz,R)){ s.x=nx; s.y=ny; s.z=nz; }
+    else {
+      // leaning on the rock face with the drill running is the job, not a crash
+      const imp=Math.abs(v), boring=(s.firing&&s.tool===0);
+      if(imp>7 && !boring){ hurt((imp-7)*1.5,"IMPACT"); sfx.hit();
+        engine.shake=Math.max(engine.shake,Math.min(0.22,imp*0.012));
+        puff(s.x+ax*0.7,s.y+ay*0.7,s.z+az*0.7,0.6,SPR.spark,0.3); }
+      if(axis===0) s.vx*=-0.18; else if(axis===1) s.vy*=-0.18; else s.vz*=-0.18;
+    }
+  };
+  step(s.vx,0); step(s.vy,1); step(s.vz,2);
+  // sector boundary + belt ceiling / dust plane
+  const M=2.5;
+  if(s.x<M){ s.x=M; s.vx=Math.abs(s.vx)*0.4; } if(s.x>GW-M){ s.x=GW-M; s.vx=-Math.abs(s.vx)*0.4; }
+  if(s.y<M){ s.y=M; s.vy=Math.abs(s.vy)*0.4; } if(s.y>GH-M){ s.y=GH-M; s.vy=-Math.abs(s.vy)*0.4; }
+  if(s.z<-18){ s.z=-18; s.vz=Math.abs(s.vz)*0.4; }
+  if(s.z>46){ s.z=46; s.vz=-Math.abs(s.vz)*0.4; }
 
-  for(const m of engine.meshes){ if(m.spin){ m.rot[0]+=m.spin[0]*dt; m.rot[1]+=m.spin[1]*dt; m.rot[2]+=m.spin[2]*dt; } }
+  // ---- drifting rocks ----
+  for(let i=drifts.length-1;i>=0;i--){
+    const d=drifts[i];
+    d.x+=d.vx*dt; d.y+=d.vy*dt; d.z+=d.vz*dt;
+    if(d.x<3||d.x>GW-3) d.vx*=-1; if(d.y<3||d.y>GH-3) d.vy*=-1;
+    if(d.z<-8||d.z>30) d.vz*=-1;
+    d.mesh.pos[0]=d.x; d.mesh.pos[1]=d.y; d.mesh.pos[2]=d.z;
+    const dx=s.x-d.x, dy=s.y-d.y, dz=s.z-d.z, dist=Math.hypot(dx,dy,dz);
+    if(dist<d.rad+R+0.15){                       // bump
+      const n=dist||1, nx=dx/n, ny=dy/n, nz=dz/n;
+      const rel=s.vx*-nx+s.vy*-ny+s.vz*-nz;
+      s.x=d.x+nx*(d.rad+R+0.16); s.y=d.y+ny*(d.rad+R+0.16); s.z=d.z+nz*(d.rad+R+0.16);
+      s.vx+=nx*Math.abs(rel)*0.9; s.vy+=ny*Math.abs(rel)*0.9; s.vz+=nz*Math.abs(rel)*0.9;
+      if(rel>4){ hurt((rel-4)*1.6,"COLLISION"); sfx.hit(); engine.shake=0.16; }
+    }
+  }
+
+  // ---- tools ----
+  s.firing = mouseFire||keys["f"]||touchBtn.fire;
+  if(s.firing && s.tool!==2) useTool(dt);
+  else s.aimProgress=0;
+  ageMineDmg(dt);
+  s.energy=Math.min(100,s.energy+((s.tool===1&&s.firing)?0:16)*dt);
+  s.heat=Math.max(0,s.heat-(s.heat>=100?16:22)*dt);
+  beamTimer-=dt; if(beamTimer<=0) beamMesh.hidden=true;
+
+  // ---- bombs ----
+  for(let i=bombs.length-1;i>=0;i--){
+    const b=bombs[i];
+    b.fuse-=dt;
+    let blow=b.fuse<=0;
+    const nx=b.x+b.vx*dt, ny=b.y+b.vy*dt, nz=b.z+b.vz*dt;
+    if(hitsRock(nx,ny,nz,0.16)) blow=true; else { b.x=nx; b.y=ny; b.z=nz; }
+    b.vx*=0.995; b.vy*=0.995; b.vz*=0.995;
+    for(const d of drifts) if(Math.hypot(b.x-d.x,b.y-d.y,b.z-d.z)<d.rad+0.2) blow=true;
+    b.mesh.pos[0]=b.x; b.mesh.pos[1]=b.y; b.mesh.pos[2]=b.z;
+    b.mesh.rot[2]+=dt*6;
+    if(blow){
+      const mi=meshes.indexOf(b.mesh); if(mi>=0) meshes.splice(mi,1);
+      bombs.splice(i,1); detonate(b.x,b.y,b.z,1.0);
+    }
+  }
+  // ---- blast spheres ----
+  for(let i=blasts.length-1;i>=0;i--){
+    const b=blasts[i]; b.t+=dt;
+    const k=b.t/0.45;
+    b.mesh.scale=b.max*Math.min(1,k*1.2);
+    const f=clamp(1-k,0,1);
+    for(const fc of b.mesh.faces){ fc.c=[255*f+40, (200*f)|0, (90*f)|0]; }
+    if(k>=1){ const mi=meshes.indexOf(b.mesh); if(mi>=0) meshes.splice(mi,1); blasts.splice(i,1); }
+  }
+  // ---- sprites: ore magnet + fx ----
+  for(let i=sprites.length-1;i>=0;i--){
+    const o=sprites[i];
+    if(o.kind==="ore"){
+      o.life-=dt;
+      const dx=s.x-o.x, dy=s.y-o.y, dz=s.z-o.z, d=Math.hypot(dx,dy,dz);
+      if(d<6.0){ const k=(1-d/6.0)*26*dt; o.vx+=dx/d*k; o.vy+=dy/d*k; o.vz+=dz/d*k; }
+      o.vx*=0.985; o.vy*=0.985; o.vz*=0.985;
+      const nx=o.x+o.vx*dt, ny=o.y+o.vy*dt, nz=o.z+o.vz*dt;
+      // a chunk shaken loose can start out buried in the stone it came from — while
+      // it is embedded it moves freely, so the tractor can always pull it out
+      if(!rockAt(o.x,o.y,o.z) && rockAt(nx,ny,nz)){ o.vx*=-0.4; o.vy*=-0.4; o.vz*=-0.4; }
+      else { o.x=nx; o.y=ny; o.z=nz; }
+      if(d<1.15){ const got=addOre(o.type,o.units); if(got>0){ sfx.pick(); sprites.splice(i,1); continue; } }
+      if(o.life<=0){ sprites.splice(i,1); continue; }
+      o.a=o.life<2?o.life/2:1;
+    } else {
+      o.t+=dt; o.x+=o.vx*dt; o.y+=o.vy*dt; o.z+=o.vz*dt;
+      o.h*=1+o.grow*dt; o.a=clamp(1-o.t/o.life,0,1);
+      if(o.t>=o.life){ sprites.splice(i,1); continue; }
+    }
+  }
+  // ---- station, effects ----
+  STATION.spin+=dt*0.06;
+  dockRing.rot[2]+=dt*0.4;
+  // the approach marker is guidance from a distance; up close you are inside it,
+  // where a huge unculled glowing torus just shreds across the view
+  dockRing.hidden = Math.hypot(s.x-STATION.x,s.y-STATION.y,s.z-STATION.z) < 7.5;
+  const ringPulse=0.5+0.5*Math.sin(performance.now()*0.004);
+  for(const fc of dockRing.faces) fc.c=[70+110*ringPulse, 210+40*ringPulse, 170+60*ringPulse];
+  thrustGlow.scale = burning? (0.55+0.25*Math.sin(performance.now()*0.03))*boost : 0.001;
+  {
+    const bx=Math.cos(s.angle), by=Math.sin(s.angle);
+    thrustGlow.pos[0]=s.x-bx*0.78; thrustGlow.pos[1]=s.y-by*0.78; thrustGlow.pos[2]=s.z-0.02;
+  }
+  engine.shake*=Math.exp(-6*dt);
+  engine.flash*=Math.exp(-7*dt);
+  flashT-=dt; if(flashT<=0) document.getElementById("flash").style.opacity=0;
+
+  // ---- lazily re-bake the sun shadows after the terrain is reshaped ----
+  shadowT-=dt;
+  if(worldDirty && shadowT<=0){ bakeShadows(); worldDirty=false; shadowT=0.6; radarDirty=true; }
+
+  // ---- low-hull warning ----
+  if(s.hull<25 && Math.random()<dt*2) document.getElementById("flash").style.opacity=0.12;
+  sfx.frame(dt);
+}
+let shadowT=0;
+
+// ============================================================================
+//  RADAR + HUD
+// ============================================================================
+const radar=document.getElementById("radar"), rg=radar.getContext("2d");
+const rbase=document.createElement("canvas"); rbase.width=GW; rbase.height=GH;
+const rbg=rbase.getContext("2d");
+let radarDirty=true;
+function bakeRadar(){
+  const img=rbg.createImageData(GW,GH), d=img.data;
+  for(let y=0;y<GH;y++) for(let x=0;x<GW;x++){
+    const i=(y*GW+x)*4; const rt=RT[y][x];
+    if(rt<=NOROCK){ d[i]=5; d[i+1]=8; d[i+2]=14; d[i+3]=255; continue; }
+    const open=(C[y][x]>=SKY), t=clamp(F[y][x]/16,0,1);
+    const ore=ORE[y][x];
+    let r=54+t*120, g=52+t*116, b=52+t*112;
+    if(!open){ r*=0.42; g*=0.5; b*=0.62; }                  // roofed tunnel reads darker
+    if(ore){ const oc=ORES[ore-1].col; r=lerp(r,oc[0],0.30*(RICH[y][x]/255)); g=lerp(g,oc[1],0.30*(RICH[y][x]/255)); b=lerp(b,oc[2],0.30*(RICH[y][x]/255)); }
+    d[i]=r; d[i+1]=g; d[i+2]=b; d[i+3]=255;
+  }
+  rbg.putImageData(img,0,0);
+  radarDirty=false;
+}
+function drawRadar(){
+  radar.style.display=showRadar?"block":"none";
+  document.getElementById("zbar").style.display=showRadar?"block":"none";
+  if(!showRadar) return;
+  if(radarDirty) bakeRadar();
+  const W=radar.width, cs=W/GW;
+  rg.imageSmoothingEnabled=false;
+  rg.drawImage(rbase,0,0,W,W);
+  // station
+  rg.fillStyle="#7fe8d8"; rg.beginPath();
+  rg.moveTo(STATION.x*cs,STATION.y*cs-4); rg.lineTo(STATION.x*cs+4,STATION.y*cs);
+  rg.lineTo(STATION.x*cs,STATION.y*cs+4); rg.lineTo(STATION.x*cs-4,STATION.y*cs); rg.fill();
+  // loose ore
+  for(const o of sprites) if(o.kind==="ore"){
+    const c=ORES[o.type-1].col; rg.fillStyle=`rgb(${c[0]},${c[1]},${c[2]})`;
+    rg.fillRect(o.x*cs-0.5,o.y*cs-0.5,1.6,1.6); }
+  // floaters
+  rg.fillStyle="rgba(190,200,215,.7)";
+  for(const d of drifts) rg.fillRect(d.x*cs-1,d.y*cs-1,2,2);
+  // ship
+  const p=SHIP;
+  rg.strokeStyle="#ffd35a"; rg.fillStyle="#ffd35a"; rg.lineWidth=1;
+  rg.beginPath(); rg.arc(p.x*cs,p.y*cs,2,0,7); rg.fill();
+  rg.beginPath(); rg.moveTo(p.x*cs,p.y*cs);
+  rg.lineTo((p.x+Math.cos(p.angle)*2.6)*cs,(p.y+Math.sin(p.angle)*2.6)*cs); rg.stroke();
+  // altitude pip
+  const zt=clamp((30-p.z)/(30-(VOIDF+6)),0,1);
+  document.getElementById("zpip").style.top=(zt*128)+"px";
+  const zl=document.getElementById("zlab");
+  zl.style.top=(zt*128-4)+"px"; zl.textContent=p.z.toFixed(0);
 }
 
-// ---- minimap ---------------------------------------------------------------
-const mini=document.getElementById("mini"), mg=mini.getContext("2d");
-let showMini=true;
-function drawMini(){
-  mini.style.display=showMini?"block":"none"; if(!showMini) return;
-  const cs=mini.width/GW;
-  mg.fillStyle="#0a0e12"; mg.fillRect(0,0,mini.width,mini.height);
-  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){ const f=F[y][x],c=C[y][x];
-    if(f>=c){ mg.fillStyle="#2b3a34"; }                         // wall/column
-    else if(c>=SKY){ mg.fillStyle="#20364a"; }                  // open-air
-    else { const t=Math.max(0,Math.min(1,(f+1)/3)); mg.fillStyle=`rgb(${30+t*40|0},${40+t*50|0},${44+t*44|0})`; }
-    mg.fillRect(x*cs,y*cs,cs+0.5,cs+0.5);
-  }
-  const p=engine.player;
-  mg.fillStyle="#ffd35a"; mg.beginPath(); mg.arc(p.x*cs,p.y*cs,2,0,7); mg.fill();
-  mg.strokeStyle="#ffd35a"; mg.beginPath(); mg.moveTo(p.x*cs,p.y*cs);
-  mg.lineTo((p.x+Math.cos(p.angle)*1.6)*cs,(p.y+Math.sin(p.angle)*1.6)*cs); mg.stroke();
+let toastT=0;
+function toast(msg){ const t=document.getElementById("toast"); t.textContent=msg; t.style.opacity=1; toastT=1.6; }
+
+const el={ fps:document.getElementById("fps"), pos:document.getElementById("pos"),
+  hull:document.querySelector("#hullB b"), fuel:document.querySelector("#fuelB b"),
+  en:document.querySelector("#enB b"), heat:document.querySelector("#heatB b"),
+  cargoN:document.getElementById("cargoN"), manifest:document.getElementById("manifest"),
+  credN:document.getElementById("credN"), bombN:document.getElementById("bombN"),
+  target:document.getElementById("target"), banner:document.getElementById("banner") };
+let hudT=0;
+function drawHud(dt,fps){
+  const s=SHIP;
+  el.hull.style.width=clamp(s.hull/stat.maxHull*100,0,100)+"%";
+  el.fuel.style.width=clamp(s.fuel/stat.maxFuel*100,0,100)+"%";
+  el.en.style.width=clamp(s.energy,0,100)+"%";
+  el.heat.style.width=clamp(s.heat,0,100)+"%";
+  for(let i=0;i<3;i++) document.getElementById("chip"+(i+1)).classList.toggle("on",s.tool===i);
+  hudT-=dt; if(hudT>0) return; hudT=0.1;
+  el.fps.textContent=fps;
+  const spd=Math.hypot(s.vx,s.vy,s.vz);
+  el.pos.textContent=`${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(1)}  ·  ${spd.toFixed(1)} m/s  ·  ${s.damp?"ASSIST":"FREE"}${engine.camInside?"  ·  SUBSURFACE":""}`;
+  el.cargoN.textContent=`${s.cargoN.toFixed(1)} / ${stat.maxCargo}`;
+  el.bombN.textContent="×"+s.bombs;
+  el.credN.textContent=s.credits.toLocaleString();
+  let m="";
+  for(let i=1;i<=5;i++){ const u=s.cargo[i]; if(!u||u<0.05) continue;
+    const o=ORES[i-1];
+    m+=`<div><s style="color:rgb(${o.col[0]},${o.col[1]},${o.col[2]})">${o.name}</s><s>${u.toFixed(1)}</s></div>`; }
+  el.manifest.innerHTML=m||`<div style="color:#5d7788">— empty —</div>`;
+  // target readout
+  const hit=(s.tool===1)?aimRay(stat.laserRange):aimRay(2.2);
+  if(hit&&hit.drift===undefined){
+    const o=hit.ore?ORES[hit.ore-1]:null;
+    const depth=Math.max(0,hit.rt-hit.z);
+    el.target.style.opacity=1;
+    el.target.innerHTML = o
+      ? `<b>${o.name}</b> · assay ${(hit.rich*100)|0}% · depth ${depth.toFixed(1)}m · ${o.price} cr/u`
+      : `BARREN ROCK · hardness ${hit.hard.toFixed(2)} · depth ${depth.toFixed(1)}m`;
+  } else if(hit&&hit.drift!==undefined){
+    el.target.style.opacity=1; el.target.innerHTML=`<b>LOOSE FLOATER</b> · shoot to crack`;
+  } else el.target.style.opacity=0;
+  // banner
+  let bn="";
+  if(nearStation()&&!s.docked) bn=`<b>REFINERY IN RANGE</b> — press T to dock`;
+  else if(contract) bn=`CONTRACT · ${contract.need} ${ORES[contract.type-1].name} · <b>${Math.min(contract.done,contract.need).toFixed(0)}/${contract.need}</b> · ${contract.reward} cr`;
+  el.banner.innerHTML=bn;
+  if(toastT>0){ toastT-=0.1; if(toastT<=0) document.getElementById("toast").style.opacity=0; }
 }
 
-// ---- main loop -------------------------------------------------------------
-const hud=document.getElementById("hud");
+// handle for the console (and for automated smoke tests)
+window.__game={ engine, SHIP, stat, ORES, asteroids, drifts, sprites, meshes, bombs,
+                F, C, RT, ORE, RICH, rockAt, insideRock, carveSphere, detonate, aimRay, STATION };
+
+// ============================================================================
+//  MAIN LOOP
+// ============================================================================
+setView(false);
 let last=performance.now(), fpsT=0, frames=0, fps=0;
 function frame(now){
   let dt=(now-last)/1000; last=now; dt=Math.min(dt,0.05);
   if(started) update(dt);
-  engine.render(); drawMini();
+  engine.render();
+  drawRadar(); drawHud(dt,fps);
   frames++; fpsT+=dt; if(fpsT>=0.5){ fps=Math.round(frames/fpsT); frames=0; fpsT=0; }
-  const p=engine.player;
-  hud.innerHTML=`<b>HEIGHT-FIELD</b> · ${fps} fps · ${RES_W}×${RES_H}<br>`+
-    `x ${p.x.toFixed(1)} y ${p.y.toFixed(1)} z ${p.z.toFixed(2)} · yaw ${(p.angle*57.3|0)}° pitch ${(p.pitch/PITCH_MAX*90|0)}° roll ${(p.roll*57.3|0)}°`;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

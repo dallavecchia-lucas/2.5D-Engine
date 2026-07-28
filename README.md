@@ -1,66 +1,94 @@
-# Vanishing Point — Height-Field Raycast Engine
+# OREBELT — Deep Core Mining
 
-A single-file, dependency-free 2.5D engine (`index.html`). Every map cell has a
-floor height **F** and a ceiling height **C** (`SKY` = open air). Walls, stairs,
-ramps, columns and sunken floors are all just floor-height steps. Per screen
-column the engine marches the grid near→far, casting each cell's floor and
-ceiling (Mode-7), drawing textured riser walls where the floor rises, then
-Z-buffered billboard sprites, depth-sorted 3D polygon meshes, and depth fog.
-Open it in any browser — no build step.
+A single-file, dependency-free space mining game (`index.html`) built on the
+Vanishing Point height-field raycast engine. You fly a one-seat mining rig
+through an asteroid belt, cut your way into the rock, and haul what you find
+back to the refinery. Open it in any browser — no build step.
 
-**Controls:** `WASD` move · `Space` jump · `←/→` turn · `↑/↓` or mouse look ·
-`Q/E` roll · `R` reset · `Shift` run · `M` map · `V` 1st/3rd-person.
+**Controls**
 
-## The asset gallery
+| | |
+|---|---|
+| `W` `A` `S` `D` | thrust — forward goes where you are looking |
+| `Space` / `C` | up · down thrusters |
+| `Shift` | boost |
+| Mouse or `←→↑↓` | fly |
+| `Q` `E` | roll · `R` levels out |
+| `LMB` or `F` | fire the selected tool |
+| `1` `2` `3` / wheel / `RMB` | drill · laser · bomb |
+| `T` | dock at the refinery (when in range) |
+| `X` | inertial dampeners · `V` chase cam · `M` radar |
 
-The gallery room holds hand-built polygon assets. Historically every asset was
-made of **axis-aligned boxes** (`assetStatue`, `assetCar`, `assetTable`) — which
-is why the originals read as blocky. Assets are plain functions that return a
-merged mesh `{verts, faces}`; each face is `{ i:[vertexIndices…], c:[r,g,b] }`
-and must wind so its normal points **outward** (the renderer back-face culls).
+## The rock model
 
-### Organic primitives
+The engine is unchanged in spirit — every map cell still has a floor `F` and a
+ceiling `C`, and per screen column it marches the grid near→far painting floors,
+ceilings and riser walls. What is new is that a cell is now a **column of solid
+rock capped at `RT`** (the rock top) with at most one carved-out void inside it:
 
-To get curves and higher poly counts, the engine now ships a small library of
-curved primitives that live right next to `box()` and return the same `{v, f}`
-shape, so they drop straight into `merge()`:
-
-| Primitive | Makes |
-|-----------|-------|
-| `sphere(cx,cy,cz, rx,ry,rz, seg,rings, col,jit)` | spheres & ellipsoids |
-| `blob(cx,cy,cz, r, seg,rings, col, amp,jit)` | noise-warped rocks / leafy canopies |
-| `lathe(cx,cy,cz, profile, seg, col, opt)` | any surface of revolution (vases, domes, basins) |
-| `cylinder(cx,cy,cz, rBot,rTop, h, seg, col, opt)` | tubes, cones, barrels (`bulge`) |
-| `dome(cx,cy,cz, r, height, seg,rings, col, opt)` | hemispheres / rounded caps |
-
-Two helpers keep the winding correct automatically so you never hand-order
-vertices: `orient()` (star-convex shapes — spheres, blobs) and `orientRadial()`
-(surfaces of revolution). `jitCol()` adds a faint per-face colour jitter so a
-curved surface reads as many facets instead of one flat sheet, and
-`flattenBase(mesh, z)` clamps geometry to a flat base so an asset rests cleanly
-on the floor.
-
-### Organic assets
-
-Built from the primitives above and placed in the gallery beside the blocky
-trio (and, at larger scale, out in the open-air courtyard):
-
-- `assetBoulder` — a mossy rock cluster (blobs)
-- `assetTree` — tapered trunk + leaf-blob canopy
-- `assetShrub` — a huddle of leaf blobs
-- `assetAmphora` — a lathe-turned Greek vessel with curved handles
-- `assetMushroom` — cream stem + domed red cap with pale spots
-- `assetFountain` — two lathe basins on a turned pedestal, capped with an orb
-
-### Adding your own
-
-```js
-function assetThing(){
-  return flattenBase(merge([
-    lathe(0,0,0, [[0.3,0],[0.4,0.4],[0.1,0.8]], 16, [180,120,80], {capBottom:true}),
-    sphere(0,0,0.9, 0.2,0.2,0.2, 12,8, [90,160,200], 0.05),
-  ]), 0);
-}
-// place it so its base (local z≈0) sits on the target floor:
-meshes.push(makeMesh(assetThing, { pos:[22, 8, 1.70], scale:1.0 }));
 ```
+rock:  (-inf, F)  ∪  (C, RT]          void:  [F, C]  ∪  (RT, +inf)
+```
+
+`C = SKY` means the void reaches open space, so the column reads as a plain rock
+face or as a pit you blew into it. `C < SKY` means the void is a **roofed
+tunnel** with rock still sitting over it. That one extra array is what lets you
+fly *over* a rock and also bore *through* it.
+
+Roofed cells render as their tunnel only while the ray is already inside the
+rock (tracked per column as the march steps). Seen from outside they render as
+solid stone with the tunnel void punched into the face as a dark **cave mouth** —
+which is exactly what a mine entrance looks like from a hundred metres out. This
+keeps the single-open-band invariant the column march depends on, so there are no
+holes in the sky above a tunnel and no seeing through a mountain.
+
+Mining is `carveColumn()`: it merges a new cut with whatever void is already in
+the column, and if the cut reaches `RT` the roof breaks and the column opens to
+space. Drill a shallow seam and you get an open trench; go deep and you get a
+gallery you can fly down.
+
+## Tools
+
+- **Drill** — short range, bites a ball of rock at a time, full ore recovery.
+  The rig is speed-clamped while the head is engaged, so you burrow rather than
+  ram. This is how you make a tunnel you can fly through.
+- **Laser** — ranged, melts a narrower bore much faster, but burns off part of
+  the yield and builds heat against a capacitor.
+- **Bombs** — arc out, stick, and blow a crater. Best for opening a face fast or
+  cracking a chamber; the blast will hurt you if you are still inside it.
+
+Ore richness rises with depth below the surface, and each asteroid carries a
+poor body seam plus a rich core seam, so the payoff really is deep inside. Ore
+shows in the rock as glowing veins in the wall texture — if you can see colour in
+the stone ahead, cut there.
+
+## World
+
+15 procedurally placed asteroid masses (S/C/M type, different hardness), each
+pre-bored with 1–3 wandering tunnels ending in a chamber salted with the good
+stuff; plus drifting polygon-mesh boulders that are true floaters, an orbital
+refinery to dock at, five ores from Ferrite up to Kyberite, a cargo hold, hull,
+fuel, contracts, and six upgrade tracks.
+
+## Rendering notes
+
+The original engine's primitives are all still here — `box`, `sphere`, `blob`,
+`lathe`, `cylinder`, `dome`, `merge`, and the `orient()` / `orientRadial()`
+winding helpers — and the ship, the refinery and the floaters are built from
+them. Changes worth knowing about:
+
+- Solid cells no longer terminate the ray. They are just ground at height `RT`,
+  so the march behaves like a proper voxel landscape and you can see the belt
+  laid out below you from altitude.
+- Rock faces are lit from the sun direction using the step normal, on top of the
+  precomputed ray-traced shadow map (re-baked lazily as you reshape the terrain).
+- Fog and the sky are table-driven. Both were per-pixel `Math.exp`/`Math.pow`
+  before; the sky is now a baked azimuth × elevation panorama with the star
+  layers hashed in live.
+- The corner vignette is composited into the framebuffer. As a DOM layer with
+  `mix-blend-mode: multiply` it forced a full-page composite every frame and cost
+  half the framerate on its own.
+- `fillTri` steps its edge functions incrementally instead of re-evaluating the
+  barycentrics per pixel.
+
+Runs at a locked 60 fps at 400×225 in headless Chromium software rendering.
