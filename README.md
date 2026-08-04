@@ -13,7 +13,7 @@ back to the refinery. Open it in any browser — no build step.
 | `Space` / `C` | up · down thrusters |
 | `Shift` | boost |
 | Mouse or `←→↑↓` | fly |
-| `Q` `E` | roll · `R` levels out |
+| `Q` `E` | roll — no stops, roll all the way round · `R` levels out |
 | `LMB` or `F` | fire the selected tool |
 | `1` `2` `3` / wheel / `RMB` | drill · laser · bomb |
 | `T` | dock at the refinery (when in range) |
@@ -23,29 +23,61 @@ back to the refinery. Open it in any browser — no build step.
 
 The engine is unchanged in spirit — every map cell still has a floor `F` and a
 ceiling `C`, and per screen column it marches the grid near→far painting floors,
-ceilings and riser walls. What is new is that a cell is now a **column of solid
-rock capped at `RT`** (the rock top) with at most one carved-out void inside it:
+ceilings and riser walls. What is new is that a cell is now a **slab of rock
+between two surfaces**, `RB` (rock bottom) and `RT` (rock top), with at most one
+carved-out void inside it:
 
 ```
-rock:  (-inf, F)  ∪  (C, RT]          void:  [F, C]  ∪  (RT, +inf)
+rock:  [RB, F)  ∪  (C, RT]      void:  [F, C]  ∪  everything outside [RB, RT]
 ```
 
-`C = SKY` means the void reaches open space, so the column reads as a plain rock
-face or as a pit you blew into it. `C < SKY` means the void is a **roofed
-tunnel** with rock still sitting over it. That one extra array is what lets you
-fly *over* a rock and also bore *through* it.
+`C = SKY` means the carved void reaches the top, so the column reads as a plain
+rock face or as a pit you blew into it. `C < SKY` means the void is a **roofed
+tunnel** with rock still sitting over it. Those two extra arrays are what let you
+fly *over* a rock, *under* it, and also bore *through* it.
+
+`RB` is what makes an asteroid a **closed body** rather than an infinite tower:
+both surfaces bulge from the middle and meet at the rim, so the mass tapers to
+nothing instead of running on downward into the dark. Because height change per
+cell has to stay well under a cell width — or every cell becomes its own riser
+and the rock reads as a stack of cubes — the bodies come out as flattened
+potatoes, which is what most real belt objects look like anyway.
 
 Roofed cells render as their tunnel only while the ray is already inside the
 rock (tracked per column as the march steps). Seen from outside they render as
 solid stone with the tunnel void punched into the face as a dark **cave mouth** —
-which is exactly what a mine entrance looks like from a hundred metres out. This
-keeps the single-open-band invariant the column march depends on, so there are no
-holes in the sky above a tunnel and no seeing through a mountain.
+which is exactly what a mine entrance looks like from a hundred metres out.
+
+### Splitting the column's open span
+
+A floating slab has open space above it *and* below it, so painting its side
+splits the column's single open span in two — something the classic march cannot
+carry. When that happens the column keeps one span and **defers the other as a
+job**, re-entering the same DDA position with the opposite reading of the cell:
+its top surface is ground, or its underside is a ceiling. Two jobs cover the
+ordinary "rock against stars" view; a small budget caps runaway splits, and any
+span that cannot be deferred falls back to sky. This is the one place the
+renderer grew past the original single-open-band invariant, and it is what makes
+a rock read as a body you can circle rather than a cliff face.
 
 Mining is `carveColumn()`: it merges a new cut with whatever void is already in
 the column, and if the cut reaches `RT` the roof breaks and the column opens to
 space. Drill a shallow seam and you get an open trench; go deep and you get a
 gallery you can fly down.
+
+## Flying: a real attitude, a sheared view
+
+The rig carries a full 3D body frame (`fwd` + `up`) rather than clamped euler
+angles, so pitch and roll have no limits — hold the nose up and you come over the
+top, inverted, and round again. All thrust is body-relative, so a loop stays
+coherent.
+
+The *renderer* pitches by shearing the horizon, which cannot express "looking
+straight up", so the shear **saturates** at a fixed slope while the true nose
+direction keeps going; past the stop the reticle slides off centre to where the
+rig is actually aimed, with an edge marker. Roll is exact — an image-plane
+rotation *is* camera roll — so the world genuinely turns over at the top of a
+loop even though the pitch is an approximation.
 
 ## Tools
 
@@ -80,6 +112,8 @@ them. Changes worth knowing about:
 - Solid cells no longer terminate the ray. They are just ground at height `RT`,
   so the march behaves like a proper voxel landscape and you can see the belt
   laid out below you from altitude.
+- There is no ground plane. Open space has no floor at all, so looking down gets
+  you stars rather than a dust sheet.
 - Rock faces are lit from the sun direction using the step normal, on top of the
   precomputed ray-traced shadow map (re-baked lazily as you reshape the terrain).
 - Fog and the sky are table-driven. Both were per-pixel `Math.exp`/`Math.pow`

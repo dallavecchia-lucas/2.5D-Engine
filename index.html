@@ -175,14 +175,16 @@
   <div id="intro"><div>
     <h1>OREBELT</h1>
     <div class="sig">Deep Core Mining</div>
-    <p>You fly a one-seat mining rig through a live asteroid belt. Real rock, real
-    volume — drill a tunnel and fly down it, melt a shaft with the cutting laser, or
-    lob a charge and blow a crater clean through. The good ore is never on the
-    surface; the shiny stones sit deep in the core. Fill the hold, dock at the
-    refinery, sell, upgrade, go deeper.</p>
+    <p>You fly a one-seat mining rig through a live asteroid belt. The rocks are real
+    bodies — fly over them, under them, all the way around. Then cut in: drill a
+    tunnel and fly down it, melt a shaft with the cutting laser, or lob a charge and
+    blow a crater clean through. The good ore is never on the surface; the shiny
+    stones sit deep in the core. Fill the hold, dock at the refinery, sell, go deeper.</p>
+    <p style="color:#7fa0b4">Pitch and roll have no stops. Hold the nose up and you
+    will come over the top, inverted, and round again.</p>
     <div class="keys">
       <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> thrust · <kbd>Space</kbd>/<kbd>C</kbd> up · down ·
-      <kbd>Shift</kbd> boost · <kbd>Mouse</kbd>/<kbd>←→↑↓</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> roll<br>
+      <kbd>Shift</kbd> boost · <kbd>Mouse</kbd>/<kbd>←→↑↓</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> roll 360°<br>
       <kbd>LMB</kbd>/<kbd>F</kbd> fire tool · <kbd>1</kbd> drill · <kbd>2</kbd> laser · <kbd>3</kbd> bomb ·
       <kbd>Wheel</kbd> cycle · <kbd>T</kbd> dock<br>
       <kbd>X</kbd> dampeners · <kbd>V</kbd> chase cam · <kbd>M</kbd> radar · <kbd>R</kbd> level out
@@ -200,23 +202,29 @@
 //
 //  The engine is unchanged in spirit: every map cell still has a floor F and a
 //  ceiling C, and per screen column we march the grid near→far painting floors,
-//  ceilings and riser walls. What is new is the ROCK MODEL. A cell is a column
-//  of solid rock capped at RT (the rock top), with at most one carved-out void
-//  [F,C] inside it. C = SKY means that void reaches open space, so the column
-//  reads as an open surface (a plain rock face, or a pit you blew into it).
-//  C < SKY means the void is a roofed tunnel with rock still sitting over it.
+//  ceilings and riser walls. What is new is the ROCK MODEL. A cell is a slab of
+//  solid rock BETWEEN two surfaces — RB (rock bottom) and RT (rock top) — with
+//  at most one carved-out void [F,C] inside it:
 //
-//      rock: (-inf, F)  ∪  (C, RT]          void: [F, C]  ∪  (RT, +inf)
+//      rock: [RB, F) ∪ (C, RT]        void: [F, C] ∪ everything outside [RB,RT]
 //
-//  That one extra array (RT) is what lets you fly over a rock AND bore through
-//  it. Roofed cells render as their tunnel only while the ray is inside the
-//  rock; seen from outside they render as solid stone with a dark cave mouth
-//  punched in the face — which is exactly what a mine entrance looks like.
+//  C = SKY means the carved void reaches the top, so the column reads as an
+//  open surface (a plain rock face, or a pit you blew into it). C < SKY means
+//  the void is a roofed tunnel with rock still sitting over it.
+//
+//  RB is what makes an asteroid a real closed BODY rather than an infinite
+//  tower: the mass tapers to nothing at its rim, so you can fly over it, under
+//  it, and all the way around it. It costs the renderer one assumption — see
+//  renderColumns for why a floating slab still fits the single-open-span march.
+//
+//  Roofed cells render as their tunnel only while the ray is inside the rock;
+//  seen from outside they render as solid stone with a dark cave mouth punched
+//  in the face — which is exactly what a mine entrance looks like.
 // ============================================================================
 
 const TEX = 64;
 const SKY   = 1000;          // ceiling sentinel: open to space
-const VOIDF = -42;           // the dark dust plane far below the belt
+const NOFLOOR = -1e9;        // "this column has nothing under it" — open space
 const NOROCK= -9999;         // RT value for a cell with no rock at all
 const GW=96, GH=96;          // belt sector size, in cells
 const FOG = [9, 12, 24];     // deep-space haze the distance fades into
@@ -224,7 +232,14 @@ const FOGD = 0.016;          // fog density outside …
 const FOGIN = 3.0;           // … multiplied by this inside rock (headlamp falloff)
 const EYE_OFF = 0.0;         // the eye IS the ship
 const RES_W=400, RES_H=225;
-const PITCH_MAX = RES_H*1.12;
+// The rig carries a full 3D orientation (fwd + up), so pitch and roll have no
+// limits and you can fly a complete loop. The RENDERER still pitches by shearing
+// the horizon, which cannot express "looking straight up", so the shear
+// saturates at this slope while the true nose direction keeps going. Past the
+// stop you are staring at open sky anyway, and roll — which is an exact image
+// rotation — still carries the world over the top.
+const PITCH_SLOPE = 1.85;
+const ROLL_SIGN = -1;        // sign that makes an image rotation match a roll input
 
 const rnd=(a,b)=>a+Math.random()*(b-a);
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
@@ -611,9 +626,10 @@ function assetBomb(){
 // ============================================================================
 //  WORLD — the belt sector
 // ============================================================================
-const F  = Array.from({length:GH},()=>new Float32Array(GW).fill(VOIDF));   // void floor
+const F  = Array.from({length:GH},()=>new Float32Array(GW).fill(NOFLOOR)); // carved floor
 const C  = Array.from({length:GH},()=>new Float32Array(GW).fill(SKY));     // open to space
 const RT = Array.from({length:GH},()=>new Float32Array(GW).fill(NOROCK));  // rock top
+const RB = Array.from({length:GH},()=>new Float32Array(GW).fill(NOROCK));  // rock bottom
 const WT = Array.from({length:GH},()=>new Uint8Array(GW));                 // wall tex id
 const FT = Array.from({length:GH},()=>new Uint8Array(GW));                 // floor tex id
 const ORE= Array.from({length:GH},()=>new Uint8Array(GW));                 // 0 none, else ORES idx+1
@@ -629,11 +645,12 @@ const STATION={ x:GW*0.5, y:GH*0.30, z:11.0, r:3.6, spin:0 };
 function rockAt(x,y,z){
   const cx=x|0, cy=y|0;
   if(cx<0||cy<0||cx>=GW||cy>=GH) return false;
-  const f=F[cy][cx], c=C[cy][cx];
-  if(z<f) return true;                       // below the floor is always stone
-  if(c>=SKY) return false;                   // open column: everything above F is space
-  if(z<=c) return false;                     // inside the carved tunnel
-  return z<RT[cy][cx];                       // the roof shell, up to the rock top
+  const rt=RT[cy][cx]; if(rt<=NOROCK) return false;      // open space
+  if(z>rt || z<RB[cy][cx]) return false;                 // outside the slab entirely
+  const c=C[cy][cx];
+  if(z<F[cy][cx]) return true;                           // below the carved floor
+  if(c>=SKY) return false;                               // open column above F
+  return z>c;                                            // the roof shell over a tunnel
 }
 function hitsRock(x,y,z,r){
   if(rockAt(x,y,z)) return true;
@@ -649,7 +666,8 @@ function hitsRock(x,y,z,r){
 function carveColumn(cx,cy,zLo,zHi){
   if(cx<0||cy<0||cx>=GW||cy>=GH) return null;
   const rt=RT[cy][cx]; if(rt<=NOROCK) return null;
-  if(zLo>=rt) return null;
+  const rb=RB[cy][cx];
+  if(zLo>=rt || zHi<=rb) return null;                     // the cut misses the slab
   const f=F[cy][cx], c=C[cy][cx];
   const solid=(c>=SKY && f>=rt-1e-4);
   let nf,nc;
@@ -657,9 +675,9 @@ function carveColumn(cx,cy,zLo,zHi){
   else if(c>=SKY)    { nf=Math.min(f,zLo);   nc=SKY; }
   else               { nf=Math.min(f,zLo);   nc=Math.max(c,zHi); }
   if(nc<SKY && nc>=rt-0.05) nc=SKY;                       // roof broken through
-  if(nf<VOIDF+3) nf=VOIDF+3;                              // don't dig past the dust plane
-  const oldVoid = solid?0:Math.max(0, Math.min(c>=SKY?rt:c, rt)-Math.min(f,rt));
-  const newVoid = Math.max(0, Math.min(nc>=SKY?rt:nc, rt)-Math.min(nf,rt));
+  if(nf<rb) nf=rb;                                        // cut clean out the underside
+  const oldVoid = solid?0:Math.max(0, Math.min(c>=SKY?rt:c, rt)-clamp(f,rb,rt));
+  const newVoid = Math.max(0, Math.min(nc>=SKY?rt:nc, rt)-clamp(nf,rb,rt));
   const removed = newVoid-oldVoid;
   if(removed<=0.002) return null;
   F[cy][cx]=nf; C[cy][cx]=nc; worldDirty=true;
@@ -694,11 +712,15 @@ function makeAsteroid(ax,ay,r){
   const big=r/10.5;
   const bodyOre=1+Math.floor(rnd(0,2)+big*1.2);                       // 1..3
   const coreOre=Math.min(5, 2+Math.floor(rnd(0,2)+big*2.6));          // 2..5
-  // Height per cell has to stay well under a cell WIDTH or every cell becomes its
-  // own riser and the mass reads as a stack of cubes instead of a rocky slope.
-  const h=3.4+r*0.95+rnd(-1.0,2.2);
+  // Height change per cell has to stay well under a cell WIDTH or every cell
+  // becomes its own riser and the mass reads as a stack of cubes. That caps how
+  // tall a rock can be for its footprint, so the bodies come out as flattened
+  // potatoes — which is what most real belt objects look like anyway.
+  const h=2.6+r*0.62+rnd(-0.8,1.6);
+  const bot=h*rnd(0.5,0.9);          // undersides are shallower than crowns, and lopsided
+  const zc=rnd(-4,12);               // where this rock floats in the belt
   const seed=rnd(0,120);
-  const ast={x:ax,y:ay,r,h,kind,rock,bodyOre,coreOre,seed,cells:0};
+  const ast={x:ax,y:ay,r,h,bot,zc,kind,rock,bodyOre,coreOre,seed,cells:0};
   const x0=Math.max(1,(ax-r*1.7)|0), x1=Math.min(GW-2,(ax+r*1.7)|0);
   const y0=Math.max(1,(ay-r*1.7)|0), y1=Math.min(GH-2,(ay+r*1.7)|0);
   for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
@@ -706,11 +728,18 @@ function makeAsteroid(ax,ay,r){
     const wob=1+0.20*Math.sin(ang*3+seed)+0.14*Math.sin(ang*5-seed*1.3)+0.08*Math.sin(ang*8+seed*2.1);
     const R=r*wob; if(d>R) continue;
     const t=1-d/R;
-    let hh=h*Math.pow(t,0.78)*(0.82+0.36*fbm(x*0.17+seed, y*0.17+seed));
-    hh+=(fbm(x*0.30+seed*3, y*0.30+seed*2)-0.5)*1.0;      // crags, not spires
-    if(hh<0.9) continue;
-    if(RT[y][x]>NOROCK && RT[y][x]>hh) continue;                       // keep the taller mass
-    RT[y][x]=hh; F[y][x]=hh; C[y][x]=SKY;
+    // A real rock is a closed body: both surfaces bulge from the middle and meet
+    // at the rim, so the mass tapers to nothing instead of running on downward.
+    const swell=Math.pow(t,0.72);
+    let hh=h*swell*(0.82+0.36*fbm(x*0.17+seed, y*0.17+seed));
+    hh+=(fbm(x*0.30+seed*3, y*0.30+seed*2)-0.5)*1.0;                   // crags, not spires
+    let bb=bot*swell*(0.80+0.40*fbm(x*0.19+seed*7, y*0.19+seed*5));
+    bb+=(fbm(x*0.33+seed*11, y*0.33+seed*4)-0.5)*0.9;
+    if(hh<0.35) hh=0.35; if(bb<0.35) bb=0.35;
+    const zt=zc+hh, zb=zc-bb;
+    if(zt-zb<0.85) continue;                                           // too thin to be rock
+    if(RT[y][x]>NOROCK && RT[y][x]-RB[y][x] > zt-zb) continue;         // keep the thicker mass
+    RT[y][x]=zt; RB[y][x]=zb; F[y][x]=zt; C[y][x]=SKY;
     FT[y][x]=1+kind; WT[y][x]=kind; ast.cells++;
     // ore veins: a body seam plus a rich core that only pays if you dig in
     const vein=fbm(x*0.20+seed*5, y*0.20+seed*7);
@@ -733,14 +762,14 @@ function boreTunnel(ast,k){
   let dx=-Math.cos(a), dy=-Math.sin(a);
   // keep the bore LOW in the mass — high tunnels just break through the crown and
   // turn into open trenches instead of the roofed galleries we want
-  const zMax=Math.max(1.3, ast.h*0.26);
-  let z=rnd(0.9, zMax);
+  const zLo=ast.zc-ast.bot*0.30, zHi=ast.zc+ast.h*0.26;      // stay in the thick middle
+  let z=rnd(zLo,zHi);
   const steps=Math.round(ast.r*rnd(5.0,7.5));
   for(let s=0;s<steps;s++){
     x+=dx*0.36; y+=dy*0.36;
     const w=(fbm(s*0.11+k*17+ast.seed, ast.x*0.13)-0.5)*0.30;
     const na=Math.atan2(dy,dx)+w; dx=Math.cos(na); dy=Math.sin(na);
-    z=clamp(z+(fbm(s*0.09+k*7+ast.seed, ast.y*0.11)-0.5)*0.26, 0.7, zMax);
+    z=clamp(z+(fbm(s*0.09+k*7+ast.seed, ast.y*0.11)-0.5)*0.26, zLo, zHi);
     bore(x,y,z, s<3?1.35:1.15);
   }
   bore(x,y,z, 2.6);                                          // a chamber at the end
@@ -758,12 +787,19 @@ function bore(x,y,z,r){
     if(cx<0||cy<0||cx>=GW||cy>=GH) continue;
     const d=Math.hypot(cx+0.5-x, cy+0.5-y); if(d>r) continue;
     const rt=RT[cy][cx]; if(rt<=NOROCK) continue;
-    const hz=Math.sqrt(Math.max(0,r*r-d*d))*0.55+0.42;
-    if(z-hz < VOIDF+4) continue;
-    // thick enough overhead → leave a roof on; too thin → let it open as a notch,
-    // which is what gives the tunnel a mouth you can actually see and fly into
-    if(rt-(z+hz) > 0.55) carveColumn(cx,cy, z-hz, z+hz);
-    else                carveColumn(cx,cy, z-hz, rt+0.5);
+    const rb=RB[cy][cx];
+    const hz=Math.sqrt(Math.max(0,r*r-d*d))*0.55+0.42, need=hz*2;
+    // Slide the gallery into the thickest part of THIS column rather than holding
+    // one height across the whole bore: that keeps a floor under it and a roof
+    // over it wherever the rock allows, at full flyable height.
+    const loMin=rb+0.45, hiMax=rt-0.55;
+    if(hiMax-loMin >= need){
+      const lo=clamp(z-hz, loMin, hiMax-need);
+      carveColumn(cx,cy, lo, lo+need);
+    } else {
+      // too thin to roof — open it to space, which is what forms the mouth
+      carveColumn(cx,cy, Math.max(z-hz, loMin), rt+0.5);
+    }
   }
 }
 function generateBelt(){
@@ -835,9 +871,8 @@ const LIGHT_SLOPE=0.82;
 const SHADOW=Array.from({length:GH},()=>new Float32Array(GW).fill(1));
 function bakeShadows(){
   for(let y=0;y<GH;y++) for(let x=0;x<GW;x++){
-    const fh=F[y][x];
     if(RT[y][x]<=NOROCK){ SHADOW[y][x]=1; continue; }
-    let rx=x+0.5, ry=y+0.5, h=fh+0.25, lit=1.0;
+    let rx=x+0.5, ry=y+0.5, h=F[y][x]+0.25, lit=1.0;
     for(let s=0;s<22;s++){
       rx+=LIGHT[0]; ry+=LIGHT[1]; h+=LIGHT_SLOPE;
       const cx=rx|0, cy=ry|0;
@@ -866,6 +901,13 @@ class Engine {
     this.px=new Uint32Array(this.img.data.buffer);
     this.cdepth=new Float32Array(RES_W*RES_H);
     this.mdepth=new Float32Array(RES_W*RES_H);
+    // scratch for the column march's deferred spans (see renderColumns)
+    const JN=8;
+    this.jC=new Int32Array(JN); this.jF=new Int32Array(JN);
+    this.jMX=new Int32Array(JN); this.jMY=new Int32Array(JN);
+    this.jSX=new Float64Array(JN); this.jSY=new Float64Array(JN); this.jPD=new Float64Array(JN);
+    this.jcF=new Float64Array(JN); this.jcC=new Float64Array(JN);
+    this.jcT=new Int32Array(JN); this.jFl=new Int32Array(JN);
     this.fov=Math.PI/3; this.T=Math.tan(this.fov/2);
     this.invH2=1/(RES_H*2);
     // pre-rendered corner darkening, composited in one cheap drawImage per frame
@@ -892,30 +934,29 @@ class Engine {
       cam.x=s.x+jx; cam.y=s.y+jy; cam.z=s.z+EYE_OFF+jz;
       cam.angle=s.angle; cam.pitch=s.pitch; cam.roll=s.roll;
     } else {
-      const ca=s.angle, cA=Math.cos(ca), sA=Math.sin(ca);
-      const slope=s.pitch/this.H;
+      // chase along the true body axes, so the camera loops with the rig
+      const f=s.fwd, u=s.up;
       let back=1.5;
       for(let t=1.6;t<=this.tpDist;t+=0.25){
-        const px=s.x-cA*t, py=s.y-sA*t, pz=s.z+this.tpHeight-slope*t*0.75;
-        if(hitsRock(px,py,pz,0.3)) break;
+        if(hitsRock(s.x-f[0]*t+u[0]*this.tpHeight, s.y-f[1]*t+u[1]*this.tpHeight,
+                    s.z-f[2]*t+u[2]*this.tpHeight, 0.3)) break;
         back=t;
       }
-      cam.x=clamp(s.x-cA*back+jx, 0.4, GW-0.4);
-      cam.y=clamp(s.y-sA*back+jy, 0.4, GH-0.4);
-      cam.z=s.z+this.tpHeight-slope*back*0.75+jz;
-      cam.angle=ca; cam.pitch=s.pitch*0.55-this.tpDown; cam.roll=s.roll;
+      cam.x=clamp(s.x-f[0]*back+u[0]*this.tpHeight+jx, 0.4, GW-0.4);
+      cam.y=clamp(s.y-f[1]*back+u[1]*this.tpHeight+jy, 0.4, GH-0.4);
+      cam.z=s.z-f[2]*back+u[2]*this.tpHeight+jz;
+      cam.angle=s.angle; cam.pitch=s.pitch*0.62-this.tpDown; cam.roll=s.roll;
     }
     // "am I inside the rock?" — the ray march may only reveal tunnels when it is
-    const dx=Math.cos(cam.angle), dy=Math.sin(cam.angle);
-    this.camInside = insideRock(cam.x,cam.y,cam.z) || insideRock(cam.x+dx*0.8,cam.y+dy*0.8,cam.z);
-    // ship pose: bake pitch + roll into the verts so yaw can stay in rot[2]
-    const R=eulerMat(0,-s.pitch/this.H*0.62, 0), Rr=eulerMat(s.roll,0,0);
-    const M=[0,0,0,0,0,0,0,0,0];
-    for(let r=0;r<3;r++) for(let c=0;c<3;c++){ let v=0;
-      for(let k=0;k<3;k++) v+=R[r*3+k]*Rr[k*3+c]; M[r*3+c]=v; }
+    const fd=s.fwd;
+    this.camInside = insideRock(cam.x,cam.y,cam.z) || insideRock(cam.x+fd[0]*0.8,cam.y+fd[1]*0.8,cam.z+fd[2]*0.8);
+    // Ship pose: bake the whole body frame into the verts. The engine's fixed
+    // euler order cannot express yaw-then-pitch-then-roll, but the frame can.
+    const bf=s.fwd, bu=s.up, bs=s.side||vcross(s.up,s.fwd);
     shipMesh.verts = shipBase.verts.map(([x,y,z])=>[
-      M[0]*x+M[1]*y+M[2]*z, M[3]*x+M[4]*y+M[5]*z, M[6]*x+M[7]*y+M[8]*z]);
-    shipMesh.pos[0]=s.x; shipMesh.pos[1]=s.y; shipMesh.pos[2]=s.z; shipMesh.rot[2]=s.angle;
+      bf[0]*x+bs[0]*y+bu[0]*z, bf[1]*x+bs[1]*y+bu[1]*z, bf[2]*x+bs[2]*y+bu[2]*z]);
+    shipMesh.pos[0]=s.x; shipMesh.pos[1]=s.y; shipMesh.pos[2]=s.z;
+    shipMesh.rot[0]=shipMesh.rot[1]=shipMesh.rot[2]=0;
     shipMesh.hidden=!this.thirdPerson;
   }
 
@@ -945,7 +986,11 @@ class Engine {
 
   // ---- reticle / cockpit furniture, drawn straight on the display canvas ---
   overlay(){
-    const ctx=this.ctx, W=this.W, H=this.H, cx=W/2, cy=H/2;
+    const ctx=this.ctx, W=this.W, H=this.H, cx=W/2;
+    // Once the pitch shear saturates the nose no longer points at screen centre,
+    // so the reticle slides to where the rig is actually aimed.
+    const off=(clamp(SHIP.slope,-PITCH_SLOPE,PITCH_SLOPE)-SHIP.slope)*H;
+    const cyRaw=H/2+off, cy=clamp(cyRaw, 14, H-30);
     const t=TOOLS[SHIP.tool], col=`rgb(${t.col[0]},${t.col[1]},${t.col[2]})`;
     ctx.save(); ctx.globalAlpha=0.9; ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
     if(SHIP.tool===0){                                   // drill: bracket corners
@@ -960,6 +1005,11 @@ class Engine {
       ctx.fillRect(cx-1,cy-12,2,4); ctx.fillRect(cx-1,cy+8,2,4);
     }
     ctx.globalAlpha=0.55; ctx.fillRect(cx-1,cy-1,2,2);
+    if(cyRaw!==cy){                                   // aim is off the top/bottom edge
+      ctx.globalAlpha=0.9; ctx.beginPath();
+      const d=cyRaw<cy?-1:1;
+      ctx.moveTo(cx-4,cy+d*7); ctx.lineTo(cx+4,cy+d*7); ctx.lineTo(cx,cy+d*12); ctx.closePath(); ctx.fill();
+    }
     // drill/laser progress arc on the aimed cell
     if(SHIP.aimProgress>0){
       ctx.globalAlpha=0.95; ctx.beginPath();
@@ -988,6 +1038,14 @@ class Engine {
   }
 
   // ---- height-field column march ------------------------------------------
+  //
+  // A floating rock is a slab: open space above it AND below it. Painting its
+  // side splits the column's single open span in two, which the classic march
+  // cannot carry — so when that happens the column keeps one span and DEFERS
+  // the other as a job, re-entering the same DDA position with the opposite
+  // reading of the cell (its top surface is ground / its underside is a
+  // ceiling). Two jobs cover the normal "rock against stars" view; the budget
+  // caps runaway splits, and an undeferred span falls back to sky.
   renderColumns(){
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ;
     const cosA=Math.cos(p.angle), sinA=Math.sin(p.angle), T=this.T;
@@ -995,127 +1053,187 @@ class Engine {
     const clampRow=v=> v<0?0 : v>H?H : (v|0);
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
     const camIn=this.camInside;
+    const jC=this.jC, jF=this.jF, jMX=this.jMX, jMY=this.jMY, jSX=this.jSX, jSY=this.jSY,
+          jPD=this.jPD, jcF=this.jcF, jcC=this.jcC, jcT=this.jcT, jFl=this.jFl;
+    const MAXJOB=jC.length;
 
     for(let x=0;x<W;x++){
       const camX=2*x/W-1, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
-      let mapX=p.x|0, mapY=p.y|0;
       const ddx=Math.abs(1/rdx), ddy=Math.abs(1/rdy);
-      let sdx,sdy,stx,sty;
-      if(rdx<0){stx=-1; sdx=(p.x-mapX)*ddx;} else {stx=1; sdx=(mapX+1-p.x)*ddx;}
-      if(rdy<0){sty=-1; sdy=(p.y-mapY)*ddy;} else {sty=1; sdy=(mapY+1-p.y)*ddy;}
-
-      let inside=camIn;
-      let curF, curC, curFT, curCave=false;
-      if(mapX<0||mapY<0||mapX>=GW||mapY>=GH){ curF=VOIDF; curC=SKY; curFT=0; }
-      else {
-        const cc=C[mapY][mapX];
-        if(cc>=SKY){ curF=F[mapY][mapX]; curC=SKY; }
-        else if(inside){ curF=F[mapY][mapX]; curC=cc; curCave=true; }
-        else { curF=RT[mapY][mapX]; curC=SKY; }
-        curFT=FT[mapY][mapX];
-      }
-      if(curC>=SKY) inside=false;
-
-      let floorLimit=H, ceilLimit=0, sawSky=(curC>=SKY);
+      const mx0=p.x|0, my0=p.y|0;
+      let stx,sty,sdx0,sdy0;
+      if(rdx<0){stx=-1; sdx0=(p.x-mx0)*ddx;} else {stx=1; sdx0=(mx0+1-p.x)*ddx;}
+      if(rdy<0){sty=-1; sdy0=(p.y-my0)*ddy;} else {sty=1; sdy0=(my0+1-p.y)*ddy;}
       let rayAf=Math.atan2(rdy,rdx)*0.15915494; rayAf-=Math.floor(rayAf);
-      let prevDist=0;
 
-      for(let step=0; step<110 && floorLimit>ceilLimit; step++){
-        let dist, side;
-        if(sdx<sdy){ dist=sdx; sdx+=ddx; mapX+=stx; side=0; } else { dist=sdy; sdy+=ddy; mapY+=sty; side=1; }
-        if(dist>96) break;
-        const oob=(mapX<0||mapX>=GW||mapY<0||mapY>=GH);
-        let rF,rC,rFT,rWT, mouth=false, mLo=0, mHi=0;
-        if(oob){ rF=VOIDF; rC=SKY; rFT=0; rWT=0; }
-        else {
-          const cf=F[mapY][mapX], cc=C[mapY][mapX], rt=RT[mapY][mapX];
-          rFT=FT[mapY][mapX]; rWT=WT[mapY][mapX];
-          if(cc>=SKY){ rF=cf; rC=SKY; }
-          else if(inside){ rF=cf; rC=cc; }
-          else {                                    // roofed cell seen from outside:
-            rF=rt; rC=SKY;                          // solid stone …
-            if(curC>=SKY){ mouth=true; mLo=cf; mHi=cc; }   // … with a mouth in the face
+      // --- what bounds the space inside the camera's own cell ---
+      let iF=NOFLOOR, iC=SKY, iFT=0, iCave=false, iIn=camIn;
+      if(!(mx0<0||my0<0||mx0>=GW||my0>=GH)){
+        const rt=RT[my0][mx0]; iFT=FT[my0][mx0];
+        if(rt>NOROCK){
+          const cc=C[my0][mx0], cf=F[my0][mx0], rb=RB[my0][mx0];
+          const top=(cc>=SKY)?cf:rt;
+          if(top>rb+1e-4){
+            if(iIn){ iF=cf; iC=cc; iCave=true; }
+            else if(eyeZ<rb){ iC=rb; }                     // under the rock
+            else { iF=top; }                               // over it
           }
         }
-        const fk = curCave?FOGIN:1;
-
-        // --- floor of the current segment ---
-        if(curF<eyeZ){
-          const yFar=clampRow(hor + (eyeZ-curF)*H/dist);
-          const ftex=flr[curFT], lit=(curFT!==0);
-          for(let y=floorLimit-1; y>=yFar; y--){
-            const rd=(eyeZ-curF)*H/(y-hor);
-            const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-            let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
-            if(lit && !curCave){ const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
-            else if(curCave) c=this.shade(c,0.72);
-            pxA[y*W+x]=this.fog(c, rd*fk); cd[y*W+x]=rd;
-          }
-          if(yFar<floorLimit) floorLimit=yFar;
-        }
-        // --- roof of the current segment (tunnels only) ---
-        if(curC<SKY && curC>eyeZ){
-          const yFar=clampRow(hor - (curC-eyeZ)*H/dist);
-          const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);
-          const bot=Math.min(yFar,floorLimit);
-          if(yNear>ceilLimit){
-            const gapBot=Math.min(yNear,floorLimit);
-            for(let y=ceilLimit;y<gapBot;y++){ pxA[y*W+x]= sawSky ? this.skyPix(rayAf,y,hor) : FOGPX; cd[y*W+x]=1e9; }
-            if(gapBot>ceilLimit) ceilLimit=gapBot;
-          }
-          for(let y=ceilLimit; y<bot; y++){
-            const rd=(curC-eyeZ)*H/(hor-y);
-            const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-            pxA[y*W+x]=this.fog(this.shade(this.tap(ceilT,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),0.85), rd*fk);
-            cd[y*W+x]=rd;
-          }
-          if(bot>ceilLimit) ceilLimit=bot;
-        }
-        // --- rock face where the ground steps UP (with a cave mouth punched in) ---
-        if(rF>curF){
-          const yTop=clampRow(hor - (rF-eyeZ)*H/dist);
-          const yBot=clampRow(hor + (eyeZ-curF)*H/dist);
-          const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
-          if(b>a){
-            let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
-            // the face we can see points back along the step, so sun-light it properly
-            const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
-            const shd=curCave ? ((side===1)?0.72:0.94)
-                              : 0.54+0.46*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
-            const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H, fd=dist*fk;
-            for(let y=a;y<b;y++){
-              const z=eyeZ+(hor-y)*invH;
-              const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
-              const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
-              pxA[y*W+x]=this.fog(c,fd); cd[y*W+x]=dist;
-            }
-            if(a<floorLimit) floorLimit=a;
-          }
-        }
-        // --- soffit where a tunnel roof steps DOWN ---
-        if(curC<SKY && rC<curC){
-          const yTop=clampRow(hor - (curC-eyeZ)*H/dist);
-          const yBot=clampRow(hor - (rC-eyeZ)*H/dist);
-          const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
-          if(b>a){
-            let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
-            const texX=(wc*TEX)|0, invH=dist/H, fd=dist*fk;
-            for(let y=a;y<b;y++){
-              const z=eyeZ+(hor-y)*invH;
-              pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
-              cd[y*W+x]=dist;
-            }
-            if(b>ceilLimit) ceilLimit=b;
-          }
-        }
-
-        curF=rF; curC=rC; curFT=rFT; curCave=(rC<SKY);
-        if(rC>=SKY){ inside=false; sawSky=true; }
-        prevDist=dist;
       }
-      if(floorLimit>ceilLimit){
-        if(sawSky){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; } }
-        else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=FOGPX; cd[y*W+x]=1e9; } }
+      if(iC>=SKY) iIn=false;
+
+      let nj=1;
+      jC[0]=0; jF[0]=H; jMX[0]=mx0; jMY[0]=my0; jSX[0]=sdx0; jSY[0]=sdy0; jPD[0]=0;
+      jcF[0]=iF; jcC[0]=iC; jcT[0]=iFT; jFl[0]=(iCave?1:0)|(iIn?2:0);   // span mode 0 = camera-relative
+
+      for(let job=0; job<nj; job++){
+        let ceilLimit=jC[job], floorLimit=jF[job];
+        if(floorLimit<=ceilLimit) continue;
+        let mapX=jMX[job], mapY=jMY[job], sdx=jSX[job], sdy=jSY[job], prevDist=jPD[job];
+        let curF=jcF[job], curC=jcC[job], curFT=jcT[job];
+        const fl=jFl[job];
+        let curCave=(fl&1)!==0, inside=(fl&2)!==0;
+        const mode=fl>>2;                    // 0 camera-relative · 1 span above rock · 2 span below
+
+        for(let step=0; step<110 && floorLimit>ceilLimit; step++){
+          let dist, side;
+          if(sdx<sdy){ dist=sdx; sdx+=ddx; mapX+=stx; side=0; } else { dist=sdy; sdy+=ddy; mapY+=sty; side=1; }
+          if(dist>96) break;
+          const oob=(mapX<0||mapX>=GW||mapY<0||mapY>=GH);
+          let rF=NOFLOOR, rC=SKY, rFT=0, rWT=0, rCave=false;
+          let hasFace=false, fTop=0, fBot=0, mouth=false, mLo=0, mHi=0;
+          if(!oob){
+            const rt=RT[mapY][mapX];
+            rFT=FT[mapY][mapX]; rWT=WT[mapY][mapX];
+            if(rt>NOROCK){
+              const cc=C[mapY][mapX], cf=F[mapY][mapX], rb=RB[mapY][mapX];
+              const top=(cc>=SKY)?cf:rt;
+              if(top>rb+1e-4){
+                if(cc<SKY){ mouth=true; mLo=cf; mHi=cc; }   // a tunnel void behind the face
+                if(inside){ rF=cf; rC=cc; rCave=true; mouth=false; }
+                else {
+                  const below = mode? (mode===2) : (eyeZ<rb);
+                  if(below) rC=rb; else rF=top;
+                  if(curF===NOFLOOR && curC>=SKY){ hasFace=true; fTop=top; fBot=rb; }
+                }
+              }
+            }
+          }
+          const fk = curCave?FOGIN:1;
+
+          // --- floor of the current segment ---
+          if(curF>NOFLOOR && curF<eyeZ){
+            const yFar=clampRow(hor + (eyeZ-curF)*H/dist);
+            const ftex=flr[curFT];
+            for(let y=floorLimit-1; y>=yFar; y--){
+              const rd=(eyeZ-curF)*H/(y-hor);
+              const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
+              let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
+              if(curCave) c=this.shade(c,0.72);
+              else { const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
+              pxA[y*W+x]=this.fog(c, rd*fk); cd[y*W+x]=rd;
+            }
+            if(yFar<floorLimit) floorLimit=yFar;
+          }
+          // --- roof of the current segment: a tunnel ceiling, or a rock's underside ---
+          if(curC<SKY && curC>eyeZ){
+            const yFar=clampRow(hor - (curC-eyeZ)*H/dist);
+            const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);
+            const bot=Math.min(yFar,floorLimit);
+            if(yNear>ceilLimit){
+              const gapBot=Math.min(yNear,floorLimit);
+              for(let y=ceilLimit;y<gapBot;y++){ pxA[y*W+x]= curCave ? FOGPX : this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              if(gapBot>ceilLimit) ceilLimit=gapBot;
+            }
+            const ctex=curCave?ceilT:flr[curFT], cshd=curCave?0.85:0.56;   // undersides get no sun
+            for(let y=ceilLimit; y<bot; y++){
+              const rd=(curC-eyeZ)*H/(hor-y);
+              const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
+              pxA[y*W+x]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
+              cd[y*W+x]=rd;
+            }
+            if(bot>ceilLimit) ceilLimit=bot;
+          }
+          // --- the side of a floating rock: rock band, open space above and below ---
+          if(hasFace){
+            const yTop=clampRow(hor - (fTop-eyeZ)*H/dist);
+            const yBot=clampRow(hor - (fBot-eyeZ)*H/dist);
+            const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
+            if(b>a){
+              let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
+              const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
+              const shd=0.60+0.40*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
+              const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H;
+              for(let y=a;y<b;y++){
+                const z=eyeZ+(hor-y)*invH;
+                const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
+                const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
+                pxA[y*W+x]=this.fog(c,dist); cd[y*W+x]=dist;
+              }
+            }
+            // keep the span on this job's side of the slab; defer the other one
+            const keepBelow = mode? (mode===2) : (eyeZ<fBot);
+            if(keepBelow){
+              if(a>ceilLimit && nj<MAXJOB){
+                jC[nj]=ceilLimit; jF[nj]=a; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
+                jPD[nj]=dist; jcF[nj]=fTop; jcC[nj]=SKY; jcT[nj]=rFT; jFl[nj]=(1<<2); nj++;
+              } else for(let y=ceilLimit;y<a;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              if(b>ceilLimit) ceilLimit=b;
+            } else {
+              if(floorLimit>b && nj<MAXJOB){
+                jC[nj]=b; jF[nj]=floorLimit; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
+                jPD[nj]=dist; jcF[nj]=NOFLOOR; jcC[nj]=fBot; jcT[nj]=rFT; jFl[nj]=(2<<2); nj++;
+              } else for(let y=b;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              if(a<floorLimit) floorLimit=a;
+            }
+          }
+          // --- ordinary riser: the ground steps up within one rock mass ---
+          else if(rF>NOFLOOR && curF>NOFLOOR && rF>curF){
+            const yTop=clampRow(hor - (rF-eyeZ)*H/dist);
+            const yBot=clampRow(hor + (eyeZ-curF)*H/dist);
+            const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
+            if(b>a){
+              let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
+              // the face we can see points back along the step, so sun-light it properly
+              const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
+              const shd=curCave ? ((side===1)?0.72:0.94)
+                                : 0.60+0.40*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
+              const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H, fd=dist*fk;
+              for(let y=a;y<b;y++){
+                const z=eyeZ+(hor-y)*invH;
+                const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
+                const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
+                pxA[y*W+x]=this.fog(c,fd); cd[y*W+x]=dist;
+              }
+              if(a<floorLimit) floorLimit=a;
+            }
+          }
+          // --- soffit where a roof or an underside steps DOWN ---
+          if(curC<SKY && rC<curC){
+            const yTop=clampRow(hor - (curC-eyeZ)*H/dist);
+            const yBot=clampRow(hor - (rC-eyeZ)*H/dist);
+            const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
+            if(b>a){
+              let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
+              const texX=(wc*TEX)|0, invH=dist/H, fd=dist*fk;
+              for(let y=a;y<b;y++){
+                const z=eyeZ+(hor-y)*invH;
+                pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
+                cd[y*W+x]=dist;
+              }
+              if(b>ceilLimit) ceilLimit=b;
+            }
+          }
+
+          curF=rF; curC=rC; curFT=rFT; curCave=rCave;
+          if(rC>=SKY) inside=false;
+          prevDist=dist;
+        }
+        if(floorLimit>ceilLimit){
+          // inside the rock the unpainted remainder is unlit stone; outside it is space
+          if(curCave){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=FOGPX; cd[y*W+x]=1e9; } }
+          else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; } }
+        }
       }
     }
   }
@@ -1294,9 +1412,22 @@ const UPGR=[
   { k:"engine", n:"THRUSTERS",   d:"thrust + fuel reserve" },
   { k:"ord",    n:"ORDNANCE",    d:"+2 charges, bigger blast" },
 ];
+// ---- ship orientation: a body frame, not euler angles ----------------------
+const v3=(a,b,c)=>[a,b,c];
+const vdot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const vcross=(a,b)=>[a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const vnorm=a=>{ const l=Math.hypot(a[0],a[1],a[2])||1; return [a[0]/l,a[1]/l,a[2]/l]; };
+// Rodrigues: spin v around the unit axis k by ang
+function vrot(v,k,ang){
+  const c=Math.cos(ang), s=Math.sin(ang), cr=vcross(k,v), d=vdot(k,v)*(1-c);
+  return [v[0]*c+cr[0]*s+k[0]*d, v[1]*c+cr[1]*s+k[1]*d, v[2]*c+cr[2]*s+k[2]*d];
+}
+
 const SHIP={
   x:STATION.x+5, y:STATION.y+7, z:STATION.z-1.0,
-  vx:0, vy:0, vz:0, angle:Math.PI*0.5, pitch:0, roll:0,
+  vx:0, vy:0, vz:0,
+  fwd:[0,1,0], up:[0,0,1],          // the real orientation
+  angle:Math.PI*0.5, pitch:0, roll:0, slope:0,   // derived each frame for the renderer
   tool:0, hull:100, fuel:100, energy:100, heat:0, bombs:4,
   credits:0, cargo:{}, cargoN:0, docked:false, dead:false,
   lv:{drill:1,laser:1,cargo:1,hull:1,engine:1,ord:1},
@@ -1395,10 +1526,31 @@ function breakDrift(i){
 }
 
 // ---- aim ray ---------------------------------------------------------------
-function aimDir(){
-  const s=SHIP, slope=s.pitch/RES_H;
-  const n=Math.hypot(1,slope);
-  return [Math.cos(s.angle)/n, Math.sin(s.angle)/n, slope/n];
+function aimDir(){ return SHIP.fwd; }
+
+// Re-orthonormalise the body frame and project it into what the renderer speaks:
+// a yaw, a saturating pitch shear, and a roll (which is an exact image rotation,
+// so the world really does come over the top of a loop).
+function syncAttitude(){
+  const s=SHIP;
+  s.fwd=vnorm(s.fwd);
+  const f=s.fwd;
+  let u=s.up; const d=vdot(u,f);
+  u=vnorm([u[0]-f[0]*d, u[1]-f[1]*d, u[2]-f[2]*d]);
+  if(!isFinite(u[0])||!isFinite(u[1])||!isFinite(u[2])) u=[0,0,1];
+  s.up=u;
+  const hxy=Math.hypot(f[0],f[1]);
+  if(hxy>1e-5) s.angle=Math.atan2(f[1],f[0]);        // straight up/down leaves yaw as it was
+  s.slope = hxy>1e-5 ? f[2]/hxy : (f[2]>0?99:-99);
+  s.pitch = clamp(s.slope,-PITCH_SLOPE,PITCH_SLOPE)*RES_H;
+  // roll = signed angle from the level-wings reference up to the body up, about fwd
+  let side=vcross(f,[0,0,1]);
+  if(Math.hypot(side[0],side[1],side[2])>1e-4){
+    side=vnorm(side);
+    const lvl=vnorm(vcross(side,f));
+    s.roll = ROLL_SIGN*Math.atan2(vdot(vcross(lvl,u),f), vdot(lvl,u));
+  }
+  s.side = vcross(u,f);                               // body "left"; strafing axis
 }
 function aimRay(range){
   const s=SHIP, [dx,dy,dz]=aimDir();
@@ -1442,6 +1594,7 @@ function useTool(dt){
 }
 function drill(dt){
   const s=SHIP, hit=aimRay(2.2);
+  s.drilling=!!hit;                 // only crawl when the head is actually on rock
   if(!hit){ s.aimProgress=0; return; }
   sfx.drill(true);
   if(hit.drift!==undefined){
@@ -1536,7 +1689,7 @@ function respawn(){
   SHIP.dead=false; SHIP.hull=stat.maxHull; SHIP.fuel=stat.maxFuel;
   SHIP.energy=100; SHIP.heat=0; SHIP.bombs=stat.maxBombs;
   SHIP.x=STATION.x+5; SHIP.y=STATION.y+7; SHIP.z=STATION.z-1;
-  SHIP.vx=SHIP.vy=SHIP.vz=0; SHIP.roll=0; SHIP.pitch=0;
+  SHIP.vx=SHIP.vy=SHIP.vz=0; SHIP.fwd=[0,1,0]; SHIP.up=[0,0,1]; syncAttitude();
   document.getElementById("dead").classList.remove("show");
   document.getElementById("flash").style.opacity=0;
 }
@@ -1680,9 +1833,15 @@ addEventListener("blur",()=>{ for(const k in keys) keys[k]=false; mouseFire=fals
 let pointerLocked=false;
 canvas.addEventListener("click",()=>{ if(!isMobile&&started) canvas.requestPointerLock&&canvas.requestPointerLock(); });
 document.addEventListener("pointerlockchange",()=>pointerLocked=(document.pointerLockElement===canvas));
-addEventListener("mousemove",e=>{ if(!pointerLocked) return;
-  SHIP.angle+=e.movementX*0.0024;
-  SHIP.pitch=clamp(SHIP.pitch-e.movementY*1.5,-PITCH_MAX,PITCH_MAX); });
+// Mouse turns the rig about its OWN axes, so a pull at any bank angle carves the
+// same arc — that is what lets you hold the stick back and come over the top.
+addEventListener("mousemove",e=>{ if(!pointerLocked||SHIP.docked||SHIP.dead) return;
+  const s=SHIP;
+  if(e.movementX){ s.fwd=vrot(s.fwd, s.up, e.movementX*0.0024); }
+  if(e.movementY){ const side=vnorm(vcross(s.up,s.fwd));
+    s.fwd=vrot(s.fwd, side, e.movementY*0.0024);
+    s.up =vrot(s.up , side, e.movementY*0.0024); }
+});
 addEventListener("mousedown",e=>{ if(!started||SHIP.docked||SHIP.dead) return;
   if(e.button===0){ mouseFire=true; if(SHIP.tool===2) throwBomb(); }
   if(e.button===2){ SHIP.tool=(SHIP.tool+1)%3; } });
@@ -1739,21 +1898,26 @@ function update(dt){
   const s=SHIP;
   if(s.docked||s.dead){ engine.shake*=0.9; return; }
 
-  // ---- look ----
-  const turn=2.2*dt, ps=190*dt;
-  if(keys["arrowleft"]) s.angle-=turn;
-  if(keys["arrowright"]) s.angle+=turn;
-  if(keys["arrowup"]) s.pitch=Math.min(PITCH_MAX,s.pitch+ps);
-  if(keys["arrowdown"]) s.pitch=Math.max(-PITCH_MAX,s.pitch-ps);
-  if(lookStick.vx) s.angle+=lookStick.vx*turn*1.6;
-  if(lookStick.vy) s.pitch=clamp(s.pitch-lookStick.vy*ps*1.4,-PITCH_MAX,PITCH_MAX);
-  const rs=2.2*dt;
-  if(keys["q"]) s.roll-=rs; if(keys["e"]) s.roll+=rs;
-  if(keys["r"]){ s.roll*=0.82; s.pitch*=0.82; }
-  s.roll=clamp(s.roll,-1.2,1.2);
+  // ---- attitude: rotate the body frame, never a clamped angle ----
+  const turn=1.5*dt, ps=1.5*dt, rs=2.4*dt;
+  let side=vnorm(vcross(s.up,s.fwd));
+  const yawIn = (keys["arrowright"]?1:0)-(keys["arrowleft"]?1:0) + (lookStick.vx||0)*1.6;
+  const pitIn = (keys["arrowdown"]?1:0)-(keys["arrowup"]?1:0) + (lookStick.vy||0)*1.4;
+  const rolIn = (keys["e"]?1:0)-(keys["q"]?1:0);
+  if(yawIn) s.fwd=vrot(s.fwd, s.up, yawIn*turn);
+  if(pitIn){ s.fwd=vrot(s.fwd, side, pitIn*ps); s.up=vrot(s.up, side, pitIn*ps); }
+  if(rolIn) s.up=vrot(s.up, s.fwd, rolIn*rs);
+  if(keys["r"]){                                   // level the wings and the nose
+    const k=Math.min(1,dt*3.2);
+    const hxy=Math.hypot(s.fwd[0],s.fwd[1]);
+    if(hxy>1e-4) s.fwd=vnorm([s.fwd[0], s.fwd[1], s.fwd[2]*(1-k)]);
+    s.up=vnorm([s.up[0]*(1-k), s.up[1]*(1-k), s.up[2]*(1-k)+k]);
+  }
+  syncAttitude();
+  side=s.side;
 
-  // ---- thrust (fly where you look) ----
-  const [ax,ay,az]=aimDir();
+  // ---- thrust, all of it body-relative so a loop stays coherent ----
+  const [ax,ay,az]=s.fwd;
   const boost=keys["shift"]?1.9:1.0;
   const TH=stat.thrust*boost;
   let tx=0,ty=0,tz=0, burning=false;
@@ -1761,8 +1925,8 @@ function update(dt){
   const str=(keys["d"]?1:0)-(keys["a"]?1:0) + (moveStick.vx?moveStick.vx:0);
   const vert=((keys[" "]||keys["spacebar"]||touchBtn.up)?1:0)-((keys["c"]||keys["control"]||touchBtn.dn)?1:0);
   if(fwd){ tx+=ax*fwd; ty+=ay*fwd; tz+=az*fwd; }
-  if(str){ tx+=-Math.sin(s.angle)*str; ty+=Math.cos(s.angle)*str; }
-  if(vert){ tz+=vert*0.9; }
+  if(str){ tx+=side[0]*str; ty+=side[1]*str; tz+=side[2]*str; }
+  if(vert){ tx+=s.up[0]*vert*0.9; ty+=s.up[1]*vert*0.9; tz+=s.up[2]*vert*0.9; }
   const tl=Math.hypot(tx,ty,tz);
   if(tl>0.001 && s.fuel>0){
     burning=true;
@@ -1777,7 +1941,10 @@ function update(dt){
   // With the drill engaged the rig crawls. Without this the thrusters shove you
   // through a fresh bite faster than the head can take the next one, and you
   // punch out the far side of the rock having collected almost nothing.
-  const MAXV=(s.firing&&s.tool===0)?1.7:26;
+  // Gating this on "the head is touching rock" made the rig surge every time a
+  // bite broke through, so the throttle stays capped for as long as the drill is
+  // engaged — which also stops you rocketing out of your own tunnel.
+  const MAXV=(s.firing&&s.tool===0)?2.4:26;
   const spd=Math.hypot(s.vx,s.vy,s.vz);
   if(spd>MAXV){ const k=MAXV/spd; s.vx*=k; s.vy*=k; s.vz*=k; }
 
@@ -1802,7 +1969,7 @@ function update(dt){
   const M=2.5;
   if(s.x<M){ s.x=M; s.vx=Math.abs(s.vx)*0.4; } if(s.x>GW-M){ s.x=GW-M; s.vx=-Math.abs(s.vx)*0.4; }
   if(s.y<M){ s.y=M; s.vy=Math.abs(s.vy)*0.4; } if(s.y>GH-M){ s.y=GH-M; s.vy=-Math.abs(s.vy)*0.4; }
-  if(s.z<-18){ s.z=-18; s.vz=Math.abs(s.vz)*0.4; }
+  if(s.z<-26){ s.z=-26; s.vz=Math.abs(s.vz)*0.4; }
   if(s.z>46){ s.z=46; s.vz=-Math.abs(s.vz)*0.4; }
 
   // ---- drifting rocks ----
@@ -1825,7 +1992,7 @@ function update(dt){
   // ---- tools ----
   s.firing = mouseFire||keys["f"]||touchBtn.fire;
   if(s.firing && s.tool!==2) useTool(dt);
-  else s.aimProgress=0;
+  else { s.aimProgress=0; s.drilling=false; }
   ageMineDmg(dt);
   s.energy=Math.min(100,s.energy+((s.tool===1&&s.firing)?0:16)*dt);
   s.heat=Math.max(0,s.heat-(s.heat>=100?16:22)*dt);
@@ -1887,10 +2054,8 @@ function update(dt){
   const ringPulse=0.5+0.5*Math.sin(performance.now()*0.004);
   for(const fc of dockRing.faces) fc.c=[70+110*ringPulse, 210+40*ringPulse, 170+60*ringPulse];
   thrustGlow.scale = burning? (0.55+0.25*Math.sin(performance.now()*0.03))*boost : 0.001;
-  {
-    const bx=Math.cos(s.angle), by=Math.sin(s.angle);
-    thrustGlow.pos[0]=s.x-bx*0.78; thrustGlow.pos[1]=s.y-by*0.78; thrustGlow.pos[2]=s.z-0.02;
-  }
+  thrustGlow.pos[0]=s.x-s.fwd[0]*0.78; thrustGlow.pos[1]=s.y-s.fwd[1]*0.78;
+  thrustGlow.pos[2]=s.z-s.fwd[2]*0.78-s.up[2]*0.02;
   engine.shake*=Math.exp(-6*dt);
   engine.flash*=Math.exp(-7*dt);
   flashT-=dt; if(flashT<=0) document.getElementById("flash").style.opacity=0;
@@ -1953,7 +2118,7 @@ function drawRadar(){
   rg.beginPath(); rg.moveTo(p.x*cs,p.y*cs);
   rg.lineTo((p.x+Math.cos(p.angle)*2.6)*cs,(p.y+Math.sin(p.angle)*2.6)*cs); rg.stroke();
   // altitude pip
-  const zt=clamp((30-p.z)/(30-(VOIDF+6)),0,1);
+  const zt=clamp((34-p.z)/(34-(-22)),0,1);
   document.getElementById("zpip").style.top=(zt*128)+"px";
   const zl=document.getElementById("zlab");
   zl.style.top=(zt*128-4)+"px"; zl.textContent=p.z.toFixed(0);
@@ -1979,7 +2144,10 @@ function drawHud(dt,fps){
   hudT-=dt; if(hudT>0) return; hudT=0.1;
   el.fps.textContent=fps;
   const spd=Math.hypot(s.vx,s.vy,s.vz);
-  el.pos.textContent=`${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(1)}  ·  ${spd.toFixed(1)} m/s  ·  ${s.damp?"ASSIST":"FREE"}${engine.camInside?"  ·  SUBSURFACE":""}`;
+  const pit=Math.atan(s.slope)*57.3, bank=s.roll*57.3;
+  el.pos.textContent=`${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(1)}  ·  ${spd.toFixed(1)} m/s  ·  `+
+    `pitch ${pit>=0?"+":""}${pit.toFixed(0)}° bank ${bank.toFixed(0)}°  ·  ${s.damp?"ASSIST":"FREE"}`+
+    `${engine.camInside?"  ·  SUBSURFACE":""}`;
   el.cargoN.textContent=`${s.cargoN.toFixed(1)} / ${stat.maxCargo}`;
   el.bombN.textContent="×"+s.bombs;
   el.credN.textContent=s.credits.toLocaleString();
@@ -2008,9 +2176,19 @@ function drawHud(dt,fps){
   if(toastT>0){ toastT-=0.1; if(toastT<=0) document.getElementById("toast").style.opacity=0; }
 }
 
+// point the rig somewhere without touching the frame by hand (console / tests)
+function setHeading(yaw, pitch, roll){
+  const cp=Math.cos(pitch||0);
+  SHIP.fwd=[Math.cos(yaw)*cp, Math.sin(yaw)*cp, Math.sin(pitch||0)];
+  SHIP.up=[0,0,1]; syncAttitude();
+  if(roll){ SHIP.up=vrot(SHIP.up, SHIP.fwd, roll); syncAttitude(); }
+}
+syncAttitude();
+
 // handle for the console (and for automated smoke tests)
 window.__game={ engine, SHIP, stat, ORES, asteroids, drifts, sprites, meshes, bombs,
-                F, C, RT, ORE, RICH, rockAt, insideRock, carveSphere, detonate, aimRay, STATION };
+                F, C, RT, RB, ORE, RICH, rockAt, insideRock, carveSphere, detonate, aimRay,
+                STATION, setHeading, syncAttitude };
 
 // ============================================================================
 //  MAIN LOOP
