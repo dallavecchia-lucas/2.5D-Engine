@@ -79,6 +79,34 @@ rig is actually aimed, with an edge marker. Roll is exact — an image-plane
 rotation *is* camera roll — so the world genuinely turns over at the top of a
 loop even though the pitch is an approximation.
 
+## On a phone: the OB-2 handheld
+
+Touch devices get a different presentation entirely. The page becomes a **retro
+handheld console** — a gunmetal mining-rig case with hazard striping, vent
+slots, a speaker grille, corner screws and a warning plate — and the game plays
+on a recessed screen inset into it. Controls are real hardware on the case, not
+a HUD floating over the picture:
+
+| | |
+|---|---|
+| D-pad | fly the nose (pitch · yaw) |
+| `A` | mine — fire the selected tool |
+| `B` | thrust |
+| `X` `Y` | up · down thrusters |
+| `L` `R` | roll left · right |
+| `TURBO` | boost · `TOOL` cycles drill/laser/bomb · `DOCK` at the refinery |
+| `VIEW` `MAP` | slide switches for the chase cam and the radar |
+
+Portrait sizes the case to its own hardware and sits it at the **bottom** of the
+viewport so the deck stays in thumb reach, with dark room above the device.
+Landscape rebuilds it as a grid: screen in the middle, D-pad and face buttons
+flanking it, shoulders at the top corners.
+
+Every pad control writes into the same key map the keyboard uses, so the
+simulation has exactly one input path — the deck is a virtual keyboard bolted to
+the case. Desktop is untouched: the case containers are `display:contents` and
+every piece of chrome is `display:none`, so `#frame` stays exactly where it was.
+
 ## Tools
 
 - **Drill** — short range, bites a ball of rock at a time, full ore recovery.

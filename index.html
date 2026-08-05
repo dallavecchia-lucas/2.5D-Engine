@@ -8,7 +8,9 @@
   :root{ --ink:#dfeeff; --sig:#7fd8e8; --amber:#ffb347; --hot:#ff6a5a; --ore:#8ef7d8; }
   *{ box-sizing:border-box; margin:0; padding:0; }
   html,body{ height:100%; background:radial-gradient(120% 80% at 50% -10%,#0a0d18 0%,#03040a 70%);
-      color:var(--ink); font-family:'Segoe UI',system-ui,monospace; overflow:hidden; }
+      color:var(--ink); font-family:'Segoe UI',system-ui,monospace; overflow:hidden;
+      /* Chrome inflates small text on mobile; the case chrome is sized deliberately */
+      -webkit-text-size-adjust:100%; text-size-adjust:100%; }
   #wrap{ position:fixed; inset:0; display:grid; place-items:center; }
   #frame{ position:relative; width:min(96vw,calc(96vh*16/9)); aspect-ratio:16/9;
       border-radius:12px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.7),
@@ -97,28 +99,249 @@
       cursor:pointer; text-transform:uppercase; -webkit-user-select:none; user-select:none; }
   #viewToggle:hover{ border-color:#3a5468; color:#eaf6ff; }
   #viewToggle.on{ color:#08121a; background:var(--sig); border-color:#a7e8f2; }
-  /* -------- mobile -------- */
-  #touch{ position:absolute; inset:0; z-index:5; pointer-events:none; display:none; }
-  .mobile #touch{ display:block; }
-  .stick{ position:absolute; bottom:6%; width:26%; max-width:150px; aspect-ratio:1/1;
-      pointer-events:auto; touch-action:none; -webkit-user-select:none; user-select:none; }
-  #moveStick{ left:3%; } #lookStick{ right:3%; }
-  .stick .ring{ position:absolute; inset:0; border-radius:50%;
-      background:radial-gradient(circle at 50% 45%, rgba(127,216,232,.10), rgba(8,12,18,.34));
-      border:1px solid rgba(140,190,220,.28); box-shadow:inset 0 0 22px rgba(0,0,0,.35); }
-  .stick .knob{ position:absolute; left:50%; top:50%; width:40%; height:40%; margin:-20% 0 0 -20%;
-      border-radius:50%; background:radial-gradient(circle at 40% 34%, #eaf6ff, #6f9fc0 70%, #4d7893);
-      border:1px solid rgba(200,230,255,.55); box-shadow:0 3px 10px rgba(0,0,0,.45); }
-  #tbtns{ position:absolute; right:3%; bottom:36%; display:flex; flex-direction:column; gap:6px; pointer-events:auto; }
-  #tbtns button, #lbtns button{ pointer-events:auto; touch-action:none; font:600 10px/1 ui-monospace,monospace;
-      letter-spacing:.1em; color:#cfe6ff; background:rgba(20,26,36,.75); border:1px solid #2a3644;
-      border-bottom-width:2px; border-radius:6px; padding:9px 11px; -webkit-user-select:none; user-select:none; }
-  #lbtns{ position:absolute; left:3%; bottom:36%; display:flex; flex-direction:column; gap:6px; pointer-events:auto; }
-  #tbtns button:active,#lbtns button:active{ background:var(--sig); color:#04121a; }
+  /* ====================================================================
+     RETRO HANDHELD SHELL (touch devices only)
+     On desktop the case containers are display:contents and every piece of
+     case chrome is display:none, so #frame stays exactly where it was.
+     ==================================================================== */
+  #case{ display:contents; }
+  #screenWell{ display:contents; }
+  .caseOnly{ display:none; }
+  .sheetBtn{ display:none; }
+  /* Reset only what the UA insists on. NOT font/colour — an id-scoped `font:inherit`
+     out-specifies the button classes and blows every label up to body size. */
+  #case button, .sheetBtn{ -webkit-appearance:none; appearance:none; cursor:pointer;
+      -webkit-tap-highlight-color:transparent; }
+  .mobile{ touch-action:none; overscroll-behavior:none; }
+  .mobile #viewToggle{ display:none; }
+  .mobile #wrap{ touch-action:none; }
+  /* the screen is small — shrink the read-outs so they still fit */
+  .mobile #hud{ font-size:8px; }
+  .mobile #radar{ width:74px; height:74px; }
+  .mobile #zbar{ height:74px; } .mobile #zpip{ height:2px; }
+  .mobile #vitals{ width:104px; padding:4px 5px; }
+  .mobile #cargoBox{ width:104px; padding:4px 5px; }
+  .mobile .chip{ padding:3px 5px; font-size:7px; letter-spacing:.08em; }
+  .mobile #tools{ gap:3px; bottom:5px; }
+  .mobile #target{ font-size:7.5px; }
+  /* the contract line collides with the telemetry read-out on a narrow screen */
+  .mobile #banner{ font-size:7.5px; top:28px; max-width:56%;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* one chip instead of three — the row collides with the side panels on a
+     narrow screen, and the selected tool is the only one worth showing */
+  .mobile .chip:not(.on){ display:none; }
+  .mobile #topL{ font-size:7.5px; left:6px; top:5px; }
+  .mobile #radarBox{ right:5px; top:5px; gap:3px; }
+  .mobile #vitals{ left:5px; bottom:5px; } .mobile #cargoBox{ right:5px; bottom:5px; }
+  .mobile .bar i{ font-size:6px; } .mobile .bar u{ height:4px; }
+  .mobile #manifest div{ font-size:7.5px; } .mobile #cred{ font-size:8px; }
+  .mobile .sheet h2{ font-size:12px; } .mobile .sheet .sub{ font-size:7px; }
+  .mobile .sheet .body{ font:8.5px/1.45 ui-monospace,monospace; margin-top:8px; }
+  .mobile .row{ padding:4px 6px; margin-bottom:3px; }
+  .mobile #intro p{ font-size:10px; } .mobile #intro .keys{ font-size:8px; }
+  .mobile .sheetBtn{ display:inline-block; margin-top:10px; padding:7px 20px; border-radius:7px;
+      font:700 10px/1 ui-monospace,monospace; letter-spacing:.2em; color:#06101a;
+      background:linear-gradient(180deg,#ffc477,#ff9f2e); border:1px solid #e08a1c;
+      box-shadow:0 2px 0 #8c530c; -webkit-appearance:none; appearance:none; touch-action:none; }
+  .mobile .sheet .hint{ display:none; }
+  /* the refinery panel is taller than a phone screen: let it scroll (the case
+     disables touch-action globally, so pan has to be re-enabled here) and pin
+     the action button so it is always reachable */
+  .mobile .sheet > div{ max-height:100%; width:100%; overflow-y:auto; touch-action:pan-y;
+      padding:8px 12px 34px; }   /* room under the sticky button */
+  .mobile .sheetBtn{ position:sticky; bottom:0; }
+  #keysPad{ display:none; } .mobile #keysPad{ display:block; } .mobile #keysDesk{ display:none; }
+  .mobile #intro .go::after{ content:" (TAP THE SCREEN)"; }
+
+  /* the case is only as tall as its hardware and sits at the BOTTOM of the
+     viewport, so the deck stays in thumb reach and a tall phone shows dark room
+     above the device rather than a field of empty plastic */
+  .mobile #wrap{ padding:calc(6px + env(safe-area-inset-top)) 6px calc(6px + env(safe-area-inset-bottom));
+      display:flex; align-items:flex-end; justify-content:center; }
+  .mobile #case{
+      position:relative;   /* the corner screws are absolutely placed against this */
+      display:flex; flex-direction:column; gap:6px; width:100%; height:auto; max-height:100%;
+      padding:8px 9px 6px; border-radius:22px;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,0) 14%),
+        repeating-linear-gradient(90deg, rgba(255,255,255,.022) 0 2px, rgba(0,0,0,.022) 2px 4px),
+        linear-gradient(168deg, #454c56 0%, #2c323b 26%, #21262d 62%, #161a20 100%);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 -3px 8px rgba(0,0,0,.55),
+                  0 10px 26px rgba(0,0,0,.6), 0 0 0 1px #0b0e12;
+      overflow:hidden; -webkit-user-select:none; user-select:none; }
+  /* corner screws */
+  .mobile #case::before, .mobile #case::after{ content:""; position:absolute; width:9px; height:9px;
+      border-radius:50%; background:radial-gradient(circle at 36% 32%, #6a727d, #2a2f36 70%, #14171c);
+      box-shadow:inset 0 0 0 1px rgba(0,0,0,.5), 0 1px 0 rgba(255,255,255,.08); }
+  .mobile #case::before{ left:11px; top:11px; } .mobile #case::after{ right:11px; top:11px; }
+  .mobile .caseOnly{ display:flex; }
+
+  #caseHead{ align-items:center; justify-content:space-between; gap:8px; padding:0 14px; flex:0 0 auto; }
+  #brand{ text-align:center; line-height:1.05; }
+  #brand b{ display:block; font:800 15px/1 'Segoe UI',system-ui,sans-serif; letter-spacing:.22em;
+      color:#e6eef7; text-shadow:0 1px 0 rgba(0,0,0,.7), 0 0 12px rgba(255,167,61,.18); }
+  #brand span{ display:block; font:600 6.5px/1 ui-monospace,monospace; letter-spacing:.2em; color:#ffa73d; opacity:.75; margin-top:2px; }
+  .swtch{ display:flex; align-items:center; gap:4px; font:700 7px/1 ui-monospace,monospace; letter-spacing:.14em;
+      color:#93a3b4; background:linear-gradient(180deg,#2b313a,#1a1e24); border:1px solid #0d1014;
+      border-radius:4px; padding:5px 6px; touch-action:none;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.10), 0 1px 2px rgba(0,0,0,.5); }
+  .swtch i{ width:5px; height:5px; border-radius:50%; background:#3b434d; box-shadow:inset 0 0 0 1px #0c0f13; }
+  .swtch.on{ color:#0a0d11; background:linear-gradient(180deg,#ffc477,#ff9f2e); border-color:#e08a1c; }
+  .swtch.on i{ background:#fff6e2; box-shadow:0 0 6px #ffd79a; }
+
+  #shoulders{ align-items:stretch; gap:8px; flex:0 0 auto; }
+  .shoulder{ flex:0 0 30%; font:700 9px/1 ui-monospace,monospace; letter-spacing:.12em; color:#c2cede;
+      padding:9px 0; border:1px solid #0c0f13; border-radius:9px 9px 4px 4px; touch-action:none;
+      background:linear-gradient(180deg,#4a525d,#2a3038 60%,#20252c);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.18), 0 2px 0 #10141a, 0 3px 6px rgba(0,0,0,.5); }
+  .shoulder.on{ color:#0a0d11; background:linear-gradient(180deg,#ffc477,#ff9f2e);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.4), 0 1px 0 #10141a; transform:translateY(1px); }
+  .hazard{ flex:1 1 auto; border-radius:3px; align-self:center; height:9px;
+      background:repeating-linear-gradient(115deg,#ffa73d 0 7px,#171b21 7px 14px);
+      box-shadow:inset 0 0 0 1px rgba(0,0,0,.55); opacity:.62; }
+
+  /* the screen well: a recessed bezel the game sits inside */
+  .mobile #screenWell{ display:flex; flex-direction:column; align-items:center; flex:0 0 auto;
+      padding:9px 9px 5px; border-radius:12px; background:linear-gradient(180deg,#0c0f13,#151a20);
+      box-shadow: inset 0 3px 9px rgba(0,0,0,.85), inset 0 -1px 0 rgba(255,255,255,.06),
+                  0 1px 0 rgba(255,255,255,.07); }
+  .mobile #frame{ width:100%; border-radius:6px; box-shadow:0 0 0 1px #000, 0 0 22px rgba(120,190,230,.10); }
+  #bezelTag{ align-items:center; gap:5px; align-self:flex-start; margin:5px 0 0 2px;
+      font:600 6.5px/1 ui-monospace,monospace; letter-spacing:.18em; color:#5d6b7a; }
+  .pwr{ width:5px; height:5px; border-radius:50%; background:#ff9f2e; box-shadow:0 0 7px #ff9f2e; }
+
+  /* vent panel — fills the slack between screen and deck with case detail */
+  #vents{ flex:0 1 auto; height:104px; min-height:24px; align-items:center; justify-content:center;
+      margin:3px 16px 1px; border-radius:9px; overflow:hidden;
+      background:repeating-linear-gradient(180deg,
+          rgba(0,0,0,.55) 0 4px, rgba(255,255,255,.045) 4px 5px, transparent 5px 15px);
+      box-shadow:inset 0 0 0 1px rgba(0,0,0,.35); }
+  #vents .ventRow{ display:flex; align-items:center; justify-content:space-between; gap:10px;
+      width:100%; padding:0 12px; }
+  #vents .spk{ display:grid; grid-template-columns:repeat(9,4px); gap:4px; }
+  #vents .spk i{ width:4px; height:4px; border-radius:50%; background:#0d1116;
+      box-shadow:inset 0 1px 1px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.05); }
+  #vents .plates{ display:flex; flex-direction:column; gap:4px; align-items:center; }
+  #vents .scrws{ display:flex; flex-direction:column; gap:16px; }
+  #vents .scrws b{ width:8px; height:8px; border-radius:50%;
+      background:radial-gradient(circle at 36% 32%, #656d78, #262b32 70%, #12161b);
+      box-shadow:inset 0 0 0 1px rgba(0,0,0,.5), 0 1px 0 rgba(255,255,255,.07); }
+  #vents .plate{ font:600 6.5px/1 ui-monospace,monospace; letter-spacing:.14em; color:#7d5a2a;
+      padding:4px 9px; border-radius:3px; border:1px solid #0d1014; white-space:nowrap;
+      background:linear-gradient(180deg,#262b33,#1a1e24); box-shadow:inset 0 1px 0 rgba(255,255,255,.07); }
+  #vents .plate.sub{ color:#5b6673; }
+
+  /* button deck */
+  #deck{ flex:0 0 auto; align-items:center; justify-content:space-between; gap:6px; padding:2px 4px 0; min-height:0; }
+  #dpadWrap, #faceWrap{ display:flex; flex-direction:column; align-items:center; gap:5px; }
+  .padLbl{ font:600 6px/1 ui-monospace,monospace; letter-spacing:.18em; color:#6f7d8c; }
+  #dpad{ position:relative; width:132px; height:132px; }
+  #dpad .hub{ position:absolute; left:50%; top:50%; width:36px; height:36px; margin:-18px 0 0 -18px;
+      border-radius:50%; background:radial-gradient(circle at 40% 35%,#2f353d,#171b21);
+      box-shadow:inset 0 0 0 1px #0a0d11; pointer-events:none; }
+  .dp{ position:absolute; width:45px; height:45px; border:1px solid #0a0d11; touch-action:none;
+      background:linear-gradient(180deg,#3c434c,#20252c);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.14), 0 2px 0 #0d1014; }
+  .dp::after{ content:""; position:absolute; left:50%; top:50%; width:0; height:0; transform:translate(-50%,-50%);
+      border:5px solid transparent; }
+  .dp.up   { left:43px; top:0;    border-radius:8px 8px 0 0; }
+  .dp.down { left:43px; top:87px; border-radius:0 0 8px 8px; }
+  .dp.left { left:0;    top:43px; border-radius:8px 0 0 8px; }
+  .dp.right{ left:87px; top:43px; border-radius:0 8px 8px 0; }
+  .dp.up::after   { border-bottom-color:#8b98a6; margin-top:-3px; }
+  .dp.down::after { border-top-color:#8b98a6;    margin-top:3px; }
+  .dp.left::after { border-right-color:#8b98a6;  margin-left:-3px; }
+  .dp.right::after{ border-left-color:#8b98a6;   margin-left:3px; }
+  .dp.on{ background:linear-gradient(180deg,#232930,#161a20); box-shadow:inset 0 2px 4px rgba(0,0,0,.7); transform:translateY(1px); }
+  .dp.on::after{ filter:brightness(1.9) saturate(2); }
+
+  #midcol{ display:flex; flex-direction:column; align-items:center; gap:6px; }
+  .grille{ display:grid; grid-template-columns:repeat(6,3px); gap:3px; margin-bottom:2px; }
+  .grille i{ width:3px; height:3px; border-radius:50%; background:#12161b; box-shadow:inset 0 0 0 .5px rgba(255,255,255,.06); }
+  .pill{ font:700 9px/1 ui-monospace,monospace; letter-spacing:.14em; color:#c2cede; touch-action:none;
+      white-space:nowrap;
+      padding:11px 16px; border:1px solid #0b0e12; border-radius:14px;
+      background:linear-gradient(180deg,#454c56,#262b33); transform:rotate(-8deg);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 2px 0 #0e1216, 0 3px 5px rgba(0,0,0,.45); }
+  .pill.on{ color:#0a0d11; background:linear-gradient(180deg,#ffc477,#ff9f2e);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.4), 0 1px 0 #0e1216; transform:rotate(-8deg) translateY(1px); }
+
+  #face{ position:relative; width:140px; height:140px; }
+  .fb{ position:absolute; width:56px; height:56px; border-radius:50%; touch-action:none;
+      display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+      border:1px solid rgba(0,0,0,.65);
+      box-shadow:inset 0 2px 0 rgba(255,255,255,.30), inset 0 -3px 5px rgba(0,0,0,.4),
+                 0 3px 0 #0e1216, 0 4px 7px rgba(0,0,0,.5); }
+  .fb b{ font:800 15px/1 'Segoe UI',system-ui,sans-serif; }
+  .fb s{ text-decoration:none; font:700 6px/1 ui-monospace,monospace; letter-spacing:.12em; opacity:.72; }
+  .fb.on{ transform:translateY(3px); box-shadow:inset 0 2px 6px rgba(0,0,0,.55), 0 0 0 #0e1216; filter:brightness(1.25); }
+  .ba{ right:0;   top:42px; background:radial-gradient(circle at 38% 30%,#ffcf8f,#ff9f2e 55%,#c26f10); color:#3a1e02; }
+  .bb{ left:42px; top:84px; background:radial-gradient(circle at 38% 30%,#d3e2f3,#8ea7bf 55%,#5d7794); color:#111a24; }
+  .bx{ left:42px; top:0;  background:radial-gradient(circle at 38% 30%,#b6f4ff,#4fc9e0 55%,#1f8ba0); color:#04222a; }
+  .by{ left:0;    top:42px; background:radial-gradient(circle at 38% 30%,#ffb3ad,#e8574c 55%,#a32c24); color:#2a0705; }
+
+  #caseFoot{ align-items:center; justify-content:space-between; padding:0 12px 1px; flex:0 0 auto; }
+  #caseFoot span{ font:600 6px/1 ui-monospace,monospace; letter-spacing:.16em; color:#5b6673; }
+  #caseFoot em{ width:46px; height:4px; border-radius:2px;
+      background:repeating-linear-gradient(115deg,#ffa73d 0 5px,#171b21 5px 10px); opacity:.5; }
+
+  /* landscape: controls flank the screen, thumbs stay on the outside edges */
+  @media (orientation:landscape){
+    .mobile #wrap{ align-items:stretch; }
+    .mobile #case{ height:100%; display:grid; grid-template-columns:auto minmax(0,1fr) auto;
+        grid-template-rows:auto minmax(0,1fr) auto;
+        grid-template-areas:"head head head" "left screen right" "foot foot foot"; gap:2px; }
+    .mobile #caseHead{ grid-area:head; }
+    /* reserve a band for the pills so they clear the screen's lower edge */
+    .mobile #caseFoot{ grid-area:foot; min-height:34px; align-items:flex-end; padding-bottom:2px; }
+    .mobile #vents{ display:none; }
+    /* the well must take a DEFINITE height from the 1fr row, or an aspect-ratio
+       frame sized off its own height collapses to a sliver */
+    .mobile #screenWell{ grid-area:screen; display:flex; flex-direction:column;
+        align-items:center; justify-content:center; min-height:0; min-width:0; padding:7px; }
+    .mobile #frame{ height:100%; width:auto; max-width:100%; }
+    .mobile #bezelTag{ display:none; }
+    .mobile #deck{ display:contents; }
+    .mobile #dpadWrap{ grid-area:left; align-self:center; padding:0 4px; }
+    .mobile #faceWrap{ grid-area:right; align-self:center; padding:0 4px; }
+    .mobile #midcol{ position:absolute; left:50%; bottom:3px; transform:translateX(-50%);
+        flex-direction:row; align-items:center; gap:7px; }
+    .mobile .grille{ display:none; }
+    /* shoulders ride the top corners where index fingers sit */
+    .mobile #shoulders{ position:absolute; top:37px; left:9px; right:9px;
+        justify-content:space-between; pointer-events:none; }
+    .mobile .shoulder{ flex:0 0 auto; padding:7px 12px; pointer-events:auto; }
+    .mobile #shoulders .hazard{ display:none; }
+  }
+  /* very short screens: shrink the deck rather than clipping it */
+  @media (max-height:660px) and (orientation:portrait){
+    .mobile #dpad{ width:108px; height:108px; } .dp{ width:37px; height:37px; }
+    .mobile .dp.up,.mobile .dp.down{ left:35px; } .mobile .dp.left,.mobile .dp.right{ top:35px; }
+    .mobile .dp.down{ top:71px; } .mobile .dp.right{ left:71px; }
+    .mobile #face{ width:116px; height:116px; } .mobile .fb{ width:47px; height:47px; }
+    .mobile .ba{ top:34px; } .mobile .bb{ left:34px; top:69px; } .mobile .bx{ left:34px; } .mobile .by{ top:34px; }
+    .mobile .pill{ padding:8px 12px; font-size:8px; }
+  }
 </style>
 </head>
 <body>
-<div id="wrap"><div id="frame">
+<div id="wrap"><div id="case">
+
+  <!-- ============ retro handheld shell — only rendered on touch devices ======
+       On desktop #case and #screenWell are display:contents, so #frame stays a
+       direct child of #wrap and nothing about the desktop layout changes. -->
+  <div class="caseOnly" id="caseHead">
+    <button class="swtch" id="swView"><i></i>VIEW</button>
+    <div id="brand"><b>OREBELT</b><span>PORTABLE · DEEP CORE MINING SYS</span></div>
+    <button class="swtch" id="swMap"><i></i>MAP</button>
+  </div>
+  <div class="caseOnly" id="shoulders">
+    <button class="shoulder" id="btnL">L ⟲ ROLL</button>
+    <div class="hazard"></div>
+    <button class="shoulder" id="btnR">ROLL ⟳ R</button>
+  </div>
+
+  <div id="screenWell"><div class="caseOnly" id="bezelTag"><span class="pwr"></span>CRT-7 · SECTOR FEED</div><div id="frame">
   <canvas id="game"></canvas>
 
   <div id="hud">
@@ -151,18 +374,12 @@
 
   <button id="viewToggle" title="Camera — 1st / 3rd person (V)">1ST</button>
 
-  <div id="touch">
-    <div id="moveStick" class="stick"><span class="ring"></span><span class="knob"></span></div>
-    <div id="lookStick" class="stick"><span class="ring"></span><span class="knob"></span></div>
-    <div id="lbtns"><button id="btnUp">▲ UP</button><button id="btnDn">▼ DN</button></div>
-    <div id="tbtns"><button id="btnFire">FIRE</button><button id="btnTool">TOOL</button><button id="btnDock">DOCK</button></div>
-  </div>
-
   <div id="dock" class="sheet"><div>
     <h2>ORBITAL REFINERY “PALLAS”</h2>
     <div class="sub">Docking clamps engaged</div>
     <div class="body" id="dockBody"></div>
     <div class="hint"><kbd>1</kbd>–<kbd>6</kbd> buy upgrade · <kbd>T</kbd> undock</div>
+    <button class="sheetBtn" id="btnUndock">UNDOCK</button>
   </div></div>
 
   <div id="dead" class="sheet"><div>
@@ -170,6 +387,7 @@
     <div class="sub">Escape pod recovered</div>
     <div class="body" id="deadBody"></div>
     <div class="hint"><kbd>R</kbd> respawn at the refinery</div>
+    <button class="sheetBtn" id="btnRespawn">RESPAWN</button>
   </div></div>
 
   <div id="intro"><div>
@@ -182,16 +400,69 @@
     stones sit deep in the core. Fill the hold, dock at the refinery, sell, go deeper.</p>
     <p style="color:#7fa0b4">Pitch and roll have no stops. Hold the nose up and you
     will come over the top, inverted, and round again.</p>
-    <div class="keys">
+    <div class="keys" id="keysDesk">
       <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> thrust · <kbd>Space</kbd>/<kbd>C</kbd> up · down ·
       <kbd>Shift</kbd> boost · <kbd>Mouse</kbd>/<kbd>←→↑↓</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> roll 360°<br>
       <kbd>LMB</kbd>/<kbd>F</kbd> fire tool · <kbd>1</kbd> drill · <kbd>2</kbd> laser · <kbd>3</kbd> bomb ·
       <kbd>Wheel</kbd> cycle · <kbd>T</kbd> dock<br>
       <kbd>X</kbd> dampeners · <kbd>V</kbd> chase cam · <kbd>M</kbd> radar · <kbd>R</kbd> level out
     </div>
+    <div class="keys" id="keysPad">
+      <kbd>✛</kbd> fly the nose · <kbd>B</kbd> thrust · <kbd>A</kbd> mine · <kbd>X</kbd><kbd>Y</kbd> up · down<br>
+      <kbd>L</kbd><kbd>R</kbd> roll · <kbd>TURBO</kbd> boost · <kbd>TOOL</kbd> drill / laser / bomb · <kbd>DOCK</kbd> at the refinery
+    </div>
     <div class="go">CLICK TO LAUNCH</div>
   </div></div>
 </div></div>
+
+  <!-- ============ the button deck on the case ============ -->
+  <div class="caseOnly" id="vents">
+    <div class="ventRow">
+      <div class="spk"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                       <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                       <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="plates">
+        <div class="plate">⚠ VACUUM RATED · CELL 4A</div>
+        <div class="plate sub">DO NOT OPEN IN TRANSIT</div>
+      </div>
+      <div class="scrws"><b></b><b></b></div>
+    </div>
+  </div>
+
+  <div class="caseOnly" id="deck">
+    <div id="dpadWrap">
+      <div id="dpad">
+        <button class="dp up"    data-key="arrowup"></button>
+        <button class="dp down"  data-key="arrowdown"></button>
+        <button class="dp left"  data-key="arrowleft"></button>
+        <button class="dp right" data-key="arrowright"></button>
+        <span class="hub"></span>
+      </div>
+      <div class="padLbl">ATTITUDE</div>
+    </div>
+
+    <div id="midcol">
+      <div class="grille"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                          <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <button class="pill" id="btnTurbo">TURBO</button>
+      <button class="pill" id="btnTool">TOOL ▸</button>
+      <button class="pill" id="btnDock">DOCK</button>
+    </div>
+
+    <div id="faceWrap">
+      <div id="face">
+        <button class="fb bx" id="btnX"><b>X</b><s>UP</s></button>
+        <button class="fb by" id="btnY"><b>Y</b><s>DN</s></button>
+        <button class="fb bb" id="btnB"><b>B</b><s>THRUST</s></button>
+        <button class="fb ba" id="btnA"><b>A</b><s>MINE</s></button>
+      </div>
+      <div class="padLbl">DRIVE · TOOL</div>
+    </div>
+  </div>
+
+  <div class="caseOnly" id="caseFoot"><span>MDL. OB-2 · CLASS-C RIG CONTROLLER</span><em></em></div>
+
+</div>
 
 <script>
 (() => {
@@ -1726,7 +1997,7 @@ function renderDock(cr,lines,bonus){
   h+=`<div style="margin:10px 0 5px;color:#7f9db0;letter-spacing:.18em">UPGRADES — BALANCE ${SHIP.credits} CR</div>`;
   UPGR.forEach((u,i)=>{
     const lv=SHIP.lv[u.k], c=upCost(u.k), aff=SHIP.credits>=c && lv<5;
-    h+=`<div class="row ${aff?'k':''}"><span>${i+1}. ${u.n} <span style="color:#6d8ea3">${u.d}</span></span>`+
+    h+=`<div class="row ${aff?'k':''}" data-up="${i}"><span>${i+1}. ${u.n} <span style="color:#6d8ea3">${u.d}</span></span>`+
        `<span class="lv">Lv${lv}${lv<5?` · <span class="p">${c} cr</span>`:` · MAX`}</span></div>`;
   });
   b.innerHTML=h;
@@ -1855,37 +2126,62 @@ function setView(third){ engine.thirdPerson=!!third; const b=document.getElement
 document.getElementById("viewToggle").addEventListener("pointerdown",e=>{ e.preventDefault(); e.stopPropagation();
   setView(!engine.thirdPerson); e.currentTarget.blur(); });
 
-// ---- mobile ----------------------------------------------------------------
-function mkStick(id){ const el=document.getElementById(id); return { el, knob:el.querySelector(".knob"), id:null, vx:0, vy:0 }; }
-const moveStick=mkStick("moveStick"), lookStick=mkStick("lookStick");
-function stickSet(s,t){ const r=s.el.getBoundingClientRect(), R=r.width/2;
-  const dx=t.clientX-(r.left+R), dy=t.clientY-(r.top+R), len=Math.hypot(dx,dy)||1, m=Math.min(len,R), nx=dx/len, ny=dy/len;
-  s.vx=nx*(m/R); s.vy=ny*(m/R); s.knob.style.transform=`translate(${nx*m}px,${ny*m}px)`; }
-function stickEnd(s){ s.id=null; s.vx=0; s.vy=0; s.knob.style.transform="translate(0,0)"; }
-function inStick(s,t){ const r=s.el.getBoundingClientRect(); return t.clientX>=r.left&&t.clientX<=r.right&&t.clientY>=r.top&&t.clientY<=r.bottom; }
-const touchBtn={up:false,dn:false,fire:false};
-if(isMobile){
-  addEventListener("touchstart",e=>{ for(const t of e.changedTouches){
-    if(moveStick.id===null&&inStick(moveStick,t)){ moveStick.id=t.identifier; stickSet(moveStick,t); e.preventDefault(); }
-    else if(lookStick.id===null&&inStick(lookStick,t)){ lookStick.id=t.identifier; stickSet(lookStick,t); e.preventDefault(); }
-  }},{passive:false});
-  addEventListener("touchmove",e=>{ let used=false; for(const t of e.changedTouches){
-    if(t.identifier===moveStick.id){ stickSet(moveStick,t); used=true; }
-    if(t.identifier===lookStick.id){ stickSet(lookStick,t); used=true; } }
-    if(used) e.preventDefault(); },{passive:false});
-  const end=e=>{ for(const t of e.changedTouches){
-    if(t.identifier===moveStick.id) stickEnd(moveStick);
-    if(t.identifier===lookStick.id) stickEnd(lookStick); } };
-  addEventListener("touchend",end); addEventListener("touchcancel",end);
-  const bind=(id,fn,up)=>{ const el=document.getElementById(id);
-    el.addEventListener("touchstart",e=>{ e.preventDefault(); e.stopPropagation(); fn(); },{passive:false});
-    el.addEventListener("touchend",e=>{ e.preventDefault(); e.stopPropagation(); up&&up(); },{passive:false}); };
-  bind("btnUp",()=>touchBtn.up=true,()=>touchBtn.up=false);
-  bind("btnDn",()=>touchBtn.dn=true,()=>touchBtn.dn=false);
-  bind("btnFire",()=>{ touchBtn.fire=true; if(SHIP.tool===2) throwBomb(); },()=>touchBtn.fire=false);
-  bind("btnTool",()=>SHIP.tool=(SHIP.tool+1)%3);
-  bind("btnDock",()=>{ if(SHIP.docked) undock(); else if(nearStation()) dock(); });
+// ---- handheld button deck --------------------------------------------------
+// Every pad control writes into the same `keys` map the keyboard uses, so the
+// simulation has exactly one input path and the deck is, in effect, a virtual
+// keyboard bolted to the case. Pointer events only (they cover touch and mouse),
+// with capture so a finger that slides off the button still releases it.
+function padHold(id, key){
+  const el=document.getElementById(id); if(!el) return;
+  const down=e=>{ e.preventDefault(); e.stopPropagation();
+    try{ el.setPointerCapture(e.pointerId); }catch(_){}
+    el.classList.add("on"); keys[key]=true;
+    if(key==="f" && SHIP.tool===2 && !SHIP.docked && !SHIP.dead) throwBomb(); };
+  const up=e=>{ e.preventDefault(); e.stopPropagation(); el.classList.remove("on"); keys[key]=false; };
+  el.addEventListener("pointerdown",down);
+  el.addEventListener("pointerup",up);
+  el.addEventListener("pointercancel",up);
+  el.addEventListener("lostpointercapture",up);
 }
+function padTap(id, fn){
+  const el=document.getElementById(id); if(!el) return;
+  el.addEventListener("pointerdown",e=>{ e.preventDefault(); e.stopPropagation();
+    el.classList.add("on"); fn(el); });
+  const off=()=>el.classList.remove("on");
+  el.addEventListener("pointerup",off); el.addEventListener("pointercancel",off);
+}
+document.querySelectorAll("#dpad .dp").forEach(el=>{
+  const key=el.dataset.key;
+  const down=e=>{ e.preventDefault(); e.stopPropagation();
+    try{ el.setPointerCapture(e.pointerId); }catch(_){}
+    el.classList.add("on"); keys[key]=true; };
+  const up=e=>{ e.preventDefault(); e.stopPropagation(); el.classList.remove("on"); keys[key]=false; };
+  el.addEventListener("pointerdown",down); el.addEventListener("pointerup",up);
+  el.addEventListener("pointercancel",up); el.addEventListener("lostpointercapture",up);
+});
+padHold("btnA","f");        // MINE — fire the selected tool
+padHold("btnB","w");        // THRUST
+padHold("btnX"," ");        // up thruster
+padHold("btnY","c");        // down thruster
+padHold("btnL","q");        // roll left
+padHold("btnR","e");        // roll right
+padHold("btnTurbo","shift");
+padTap("btnTool",()=>{ if(!SHIP.docked&&!SHIP.dead) SHIP.tool=(SHIP.tool+1)%3; });
+padTap("btnDock",()=>{
+  if(SHIP.dead) respawn();
+  else if(SHIP.docked) undock();
+  else if(nearStation()) dock();
+  else toast("NO DOCK IN RANGE");
+});
+padTap("swView",el=>{ setView(!engine.thirdPerson); el.classList.toggle("on",engine.thirdPerson); });
+padTap("swMap", el=>{ showRadar=!showRadar; el.classList.toggle("on",showRadar); });
+padTap("btnUndock",()=>undock());
+padTap("btnRespawn",()=>respawn());
+// tapping an upgrade row buys it — the dock panel is keyboard-driven otherwise
+document.getElementById("dockBody").addEventListener("pointerdown",e=>{
+  const row=e.target.closest("[data-up]"); if(!row) return;
+  e.preventDefault(); buyUpgrade(+row.dataset.up);
+});
 
 const intro=document.getElementById("intro");
 intro.addEventListener("pointerdown",()=>{ intro.style.display="none"; started=true;
@@ -1901,8 +2197,8 @@ function update(dt){
   // ---- attitude: rotate the body frame, never a clamped angle ----
   const turn=1.5*dt, ps=1.5*dt, rs=2.4*dt;
   let side=vnorm(vcross(s.up,s.fwd));
-  const yawIn = (keys["arrowright"]?1:0)-(keys["arrowleft"]?1:0) + (lookStick.vx||0)*1.6;
-  const pitIn = (keys["arrowdown"]?1:0)-(keys["arrowup"]?1:0) + (lookStick.vy||0)*1.4;
+  const yawIn = (keys["arrowright"]?1:0)-(keys["arrowleft"]?1:0);
+  const pitIn = (keys["arrowdown"]?1:0)-(keys["arrowup"]?1:0);
   const rolIn = (keys["e"]?1:0)-(keys["q"]?1:0);
   if(yawIn) s.fwd=vrot(s.fwd, s.up, yawIn*turn);
   if(pitIn){ s.fwd=vrot(s.fwd, side, pitIn*ps); s.up=vrot(s.up, side, pitIn*ps); }
@@ -1921,9 +2217,9 @@ function update(dt){
   const boost=keys["shift"]?1.9:1.0;
   const TH=stat.thrust*boost;
   let tx=0,ty=0,tz=0, burning=false;
-  const fwd=(keys["w"]?1:0)-(keys["s"]?1:0) + (moveStick.vy?-moveStick.vy:0);
-  const str=(keys["d"]?1:0)-(keys["a"]?1:0) + (moveStick.vx?moveStick.vx:0);
-  const vert=((keys[" "]||keys["spacebar"]||touchBtn.up)?1:0)-((keys["c"]||keys["control"]||touchBtn.dn)?1:0);
+  const fwd=(keys["w"]?1:0)-(keys["s"]?1:0);
+  const str=(keys["d"]?1:0)-(keys["a"]?1:0);
+  const vert=((keys[" "]||keys["spacebar"])?1:0)-((keys["c"]||keys["control"])?1:0);
   if(fwd){ tx+=ax*fwd; ty+=ay*fwd; tz+=az*fwd; }
   if(str){ tx+=side[0]*str; ty+=side[1]*str; tz+=side[2]*str; }
   if(vert){ tx+=s.up[0]*vert*0.9; ty+=s.up[1]*vert*0.9; tz+=s.up[2]*vert*0.9; }
@@ -1990,7 +2286,7 @@ function update(dt){
   }
 
   // ---- tools ----
-  s.firing = mouseFire||keys["f"]||touchBtn.fire;
+  s.firing = mouseFire||!!keys["f"];
   if(s.firing && s.tool!==2) useTool(dt);
   else { s.aimProgress=0; s.drilling=false; }
   ageMineDmg(dt);
