@@ -509,7 +509,18 @@ const RES_W=400, RES_H=225;
 // saturates at this slope while the true nose direction keeps going. Past the
 // stop you are staring at open sky anyway, and roll — which is an exact image
 // rotation — still carries the world over the top.
-const PITCH_SLOPE = 1.85;
+// A horizon shear is not a rotation: the further it is pushed the more the world
+// stretches, and a hard clamp also made the view FREEZE while the nose kept going.
+// So the shear tracks the nose exactly up to PITCH_KNEE and then eases onto
+// PITCH_CAP asymptotically — always moving, never wildly warped.
+const PITCH_KNEE = 0.72;     // slope (≈36°) below which the shear is exact
+const PITCH_CAP  = 1.30;     // slope (≈52°) the shear approaches but never exceeds
+function pitchShear(slope){
+  const a=Math.abs(slope);
+  if(a<=PITCH_KNEE) return slope;
+  const span=PITCH_CAP-PITCH_KNEE;
+  return Math.sign(slope)*(PITCH_KNEE + span*(1-Math.exp(-(a-PITCH_KNEE)/span)));
+}
 const ROLL_SIGN = -1;        // sign that makes an image rotation match a roll input
 
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -1165,13 +1176,21 @@ canvas.width=RES_W; canvas.height=RES_H;
 class Engine {
   constructor(){
     this.ctx=canvas.getContext("2d",{alpha:false}); this.ctx.imageSmoothingEnabled=false;
+    // W,H are the DISPLAY and the angular reference — they set the field of view
+    // and never change. BW,BH are the raster the column march actually fills, and
+    // they grow with roll so the rotated image still covers the display without
+    // being scaled up. See setRasterForRoll().
     this.W=RES_W; this.H=RES_H; this.HH=RES_H>>1;
-    this.buf=document.createElement("canvas"); this.buf.width=RES_W; this.buf.height=RES_H;
+    this.BW=RES_W; this.BH=RES_H;
+    this.BMAX=Math.ceil(Math.hypot(RES_W,RES_H))+2;      // worst case: the diagonal
+    const BM=this.BMAX;
+    this.buf=document.createElement("canvas"); this.buf.width=BM; this.buf.height=BM;
     this.bufCtx=this.buf.getContext("2d");
-    this.img=this.ctx.createImageData(RES_W,RES_H);
+    this.img=this.ctx.createImageData(BM,BM);
     this.px=new Uint32Array(this.img.data.buffer);
-    this.cdepth=new Float32Array(RES_W*RES_H);
-    this.mdepth=new Float32Array(RES_W*RES_H);
+    this.cdepth=new Float32Array(BM*BM);
+    this.mdepth=new Float32Array(BM*BM);
+    this.colLo=new Int32Array(BM); this.colHi=new Int32Array(BM);   // per-column visible band
     // scratch for the column march's deferred spans (see renderColumns)
     const JN=8;
     this.jC=new Int32Array(JN); this.jF=new Int32Array(JN);
@@ -1194,7 +1213,32 @@ class Engine {
     this.meshes=meshes; this.sprites=sprites;
     this.camInside=false; this.shake=0; this.time=0; this.flash=0;
   }
-  get horizon(){ return this.HH + this.cam.pitch; }
+  get horizon(){ return this.BH/2 + this.cam.pitch; }
+
+  // Size the raster to the bounding box of the DISPLAY rect rotated by -roll, and
+  // work out, per column, which rows of it actually land on screen. Painting only
+  // that band keeps the pixel count equal to the display area at every roll angle,
+  // so a barrel roll costs nothing extra and — crucially — needs no zoom.
+  setRasterForRoll(roll){
+    const W=this.W, H=this.H, BM=this.BMAX;
+    const c=Math.cos(roll), s=Math.sin(roll), ac=Math.abs(c), as=Math.abs(s);
+    const bw=Math.min(BM, Math.ceil(W*ac+H*as)+2), bh=Math.min(BM, Math.ceil(W*as+H*ac)+2);
+    this.BW=bw; this.BH=bh;
+    const lo=this.colLo, hi=this.colHi, hw=W/2, hh=H/2, cx=bw/2, cy=bh/2;
+    for(let x=0;x<bw;x++){
+      const qx=x+0.5-cx;
+      let a=-1e9, b=1e9, dead=false;
+      if(as>1e-6){ const p=(qx*c-hw)/s, q=(qx*c+hw)/s;
+        a=Math.max(a,Math.min(p,q)); b=Math.min(b,Math.max(p,q)); }
+      else if(Math.abs(qx*c)>hw) dead=true;
+      if(ac>1e-6){ const p=(-hh-qx*s)/c, q=(hh-qx*s)/c;
+        a=Math.max(a,Math.min(p,q)); b=Math.min(b,Math.max(p,q)); }
+      else if(Math.abs(qx*s)>hh) dead=true;
+      if(dead||a>b){ lo[x]=0; hi[x]=0; continue; }
+      lo[x]=Math.max(0, Math.floor(cy+a)-1);       // 1px pad: no hairline at the edge
+      hi[x]=Math.min(bh, Math.ceil(cy+b)+1);
+    }
+  }
   get eyeZ(){ return this.cam.z; }
 
   setupCamera(){
@@ -1234,22 +1278,25 @@ class Engine {
   render(){
     this.time=performance.now()*0.001;
     this.setupCamera();
+    this.setRasterForRoll(this.cam.roll||0);
     this.renderColumns();
     this.renderSprites();
     this.renderMeshes();
-    this.bufCtx.putImageData(this.img,0,0);
+    this.bufCtx.putImageData(this.img,0,0,0,0,this.BW,this.BH);
     this.blit();
     this.overlay();
   }
   blit(){
-    const ctx=this.ctx,W=this.W,H=this.H,roll=this.cam.roll||0;
+    const ctx=this.ctx,W=this.W,H=this.H,roll=this.cam.roll||0,BW=this.BW,BH=this.BH;
     ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
-    if(!roll){ ctx.drawImage(this.buf,0,0); }
+    if(!roll){ ctx.drawImage(this.buf,0,0,BW,BH,0,0,BW,BH); }
     else {
+      // 1:1 — the raster was already grown to cover the rotated display, so there
+      // is nothing to scale. The old cover-fit zoom ballooned the picture to 2x
+      // and back twice per barrel roll.
       ctx.save(); ctx.translate(W/2,H/2); ctx.rotate(roll);
-      const c=Math.abs(Math.cos(roll)),s=Math.abs(Math.sin(roll));
-      const cv=Math.max((W*c+H*s)/W,(W*s+H*c)/H); ctx.scale(cv,cv);
-      ctx.drawImage(this.buf,-W/2,-H/2); ctx.restore();
+      ctx.drawImage(this.buf, 0,0,BW,BH, -BW/2,-BH/2,BW,BH);
+      ctx.restore();
     }
     ctx.drawImage(this.vig,0,0);
     if(this.flash>0){ ctx.fillStyle=`rgba(255,232,190,${Math.min(.75,this.flash)})`; ctx.fillRect(0,0,W,H); }
@@ -1260,7 +1307,7 @@ class Engine {
     const ctx=this.ctx, W=this.W, H=this.H, cx=W/2;
     // Once the pitch shear saturates the nose no longer points at screen centre,
     // so the reticle slides to where the rig is actually aimed.
-    const off=(clamp(SHIP.slope,-PITCH_SLOPE,PITCH_SLOPE)-SHIP.slope)*H;
+    const off=(pitchShear(SHIP.slope)-SHIP.slope)*H;
     const cyRaw=H/2+off, cy=clamp(cyRaw, 14, H-30);
     const t=TOOLS[SHIP.tool], col=`rgb(${t.col[0]},${t.col[1]},${t.col[2]})`;
     ctx.save(); ctx.globalAlpha=0.9; ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
@@ -1318,18 +1365,21 @@ class Engine {
   // ceiling). Two jobs cover the normal "rock against stars" view; the budget
   // caps runaway splits, and an undeferred span falls back to sky.
   renderColumns(){
-    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ;
+    const p=this.cam, RW=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ;
+    const BW=this.BW, BH=this.BH, S=this.BMAX, cLo=this.colLo, cHi=this.colHi;
     const cosA=Math.cos(p.angle), sinA=Math.sin(p.angle), T=this.T;
     const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.px, cd=this.cdepth;
-    const clampRow=v=> v<0?0 : v>H?H : (v|0);
+    const clampRow=v=> v<0?0 : v>BH?BH : (v|0);
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
     const camIn=this.camInside;
     const jC=this.jC, jF=this.jF, jMX=this.jMX, jMY=this.jMY, jSX=this.jSX, jSY=this.jSY,
           jPD=this.jPD, jcF=this.jcF, jcC=this.jcC, jcT=this.jcT, jFl=this.jFl;
     const MAXJOB=jC.length;
 
-    for(let x=0;x<W;x++){
-      const camX=2*x/W-1, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
+    for(let x=0;x<BW;x++){
+      const yLo=cLo[x], yHi=cHi[x];
+      if(yHi<=yLo) continue;                       // this column misses the display
+      const camX=(2*(x+0.5)-BW)/RW, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
       const ddx=Math.abs(1/rdx), ddy=Math.abs(1/rdy);
       const mx0=p.x|0, my0=p.y|0;
       let stx,sty,sdx0,sdy0;
@@ -1354,7 +1404,7 @@ class Engine {
       if(iC>=SKY) iIn=false;
 
       let nj=1;
-      jC[0]=0; jF[0]=H; jMX[0]=mx0; jMY[0]=my0; jSX[0]=sdx0; jSY[0]=sdy0; jPD[0]=0;
+      jC[0]=yLo; jF[0]=yHi; jMX[0]=mx0; jMY[0]=my0; jSX[0]=sdx0; jSY[0]=sdy0; jPD[0]=0;
       jcF[0]=iF; jcC[0]=iC; jcT[0]=iFT; jFl[0]=(iCave?1:0)|(iIn?2:0);   // span mode 0 = camera-relative
 
       for(let job=0; job<nj; job++){
@@ -1402,7 +1452,7 @@ class Engine {
               let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
               if(curCave) c=this.shade(c,0.72);
               else { const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
-              pxA[y*W+x]=this.fog(c, rd*fk); cd[y*W+x]=rd;
+              pxA[y*S+x]=this.fog(c, rd*fk); cd[y*S+x]=rd;
             }
             if(yFar<floorLimit) floorLimit=yFar;
           }
@@ -1413,15 +1463,15 @@ class Engine {
             const bot=Math.min(yFar,floorLimit);
             if(yNear>ceilLimit){
               const gapBot=Math.min(yNear,floorLimit);
-              for(let y=ceilLimit;y<gapBot;y++){ pxA[y*W+x]= curCave ? FOGPX : this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              for(let y=ceilLimit;y<gapBot;y++){ pxA[y*S+x]= curCave ? FOGPX : this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
               if(gapBot>ceilLimit) ceilLimit=gapBot;
             }
             const ctex=curCave?ceilT:flr[curFT], cshd=curCave?0.85:0.56;   // undersides get no sun
             for(let y=ceilLimit; y<bot; y++){
               const rd=(curC-eyeZ)*H/(hor-y);
               const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-              pxA[y*W+x]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
-              cd[y*W+x]=rd;
+              pxA[y*S+x]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
+              cd[y*S+x]=rd;
             }
             if(bot>ceilLimit) ceilLimit=bot;
           }
@@ -1439,7 +1489,7 @@ class Engine {
                 const z=eyeZ+(hor-y)*invH;
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
-                pxA[y*W+x]=this.fog(c,dist); cd[y*W+x]=dist;
+                pxA[y*S+x]=this.fog(c,dist); cd[y*S+x]=dist;
               }
             }
             // keep the span on this job's side of the slab; defer the other one
@@ -1448,13 +1498,13 @@ class Engine {
               if(a>ceilLimit && nj<MAXJOB){
                 jC[nj]=ceilLimit; jF[nj]=a; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
                 jPD[nj]=dist; jcF[nj]=fTop; jcC[nj]=SKY; jcT[nj]=rFT; jFl[nj]=(1<<2); nj++;
-              } else for(let y=ceilLimit;y<a;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              } else for(let y=ceilLimit;y<a;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
               if(b>ceilLimit) ceilLimit=b;
             } else {
               if(floorLimit>b && nj<MAXJOB){
                 jC[nj]=b; jF[nj]=floorLimit; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
                 jPD[nj]=dist; jcF[nj]=NOFLOOR; jcC[nj]=fBot; jcT[nj]=rFT; jFl[nj]=(2<<2); nj++;
-              } else for(let y=b;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; }
+              } else for(let y=b;y<floorLimit;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
               if(a<floorLimit) floorLimit=a;
             }
           }
@@ -1474,7 +1524,7 @@ class Engine {
                 const z=eyeZ+(hor-y)*invH;
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
-                pxA[y*W+x]=this.fog(c,fd); cd[y*W+x]=dist;
+                pxA[y*S+x]=this.fog(c,fd); cd[y*S+x]=dist;
               }
               if(a<floorLimit) floorLimit=a;
             }
@@ -1489,8 +1539,8 @@ class Engine {
               const texX=(wc*TEX)|0, invH=dist/H, fd=dist*fk;
               for(let y=a;y<b;y++){
                 const z=eyeZ+(hor-y)*invH;
-                pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
-                cd[y*W+x]=dist;
+                pxA[y*S+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
+                cd[y*S+x]=dist;
               }
               if(b>ceilLimit) ceilLimit=b;
             }
@@ -1502,8 +1552,8 @@ class Engine {
         }
         if(floorLimit>ceilLimit){
           // inside the rock the unpainted remainder is unlit stone; outside it is space
-          if(curCave){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=FOGPX; cd[y*W+x]=1e9; } }
-          else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*W+x]=this.skyPix(rayAf,y,hor); cd[y*W+x]=1e9; } }
+          if(curCave){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*S+x]=FOGPX; cd[y*S+x]=1e9; } }
+          else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; } }
         }
       }
     }
@@ -1531,6 +1581,7 @@ class Engine {
   // ---- billboard sprites ---------------------------------------------------
   renderSprites(){
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
+    const BW=this.BW, BH=this.BH, S=this.BMAX;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle), pxX=-Math.sin(p.angle)*T, pxY=Math.cos(p.angle)*T;
     const invDet=1/(pxX*dirY-dirX*pxY);
     this.sprites.sort((a,b)=>((p.x-b.x)**2+(p.y-b.y)**2)-((p.x-a.x)**2+(p.y-a.y)**2));
@@ -1539,20 +1590,20 @@ class Engine {
       const dx=s.x-p.x, dy=s.y-p.y;
       const tX=invDet*(dirY*dx-dirX*dy), tY=invDet*(-pxY*dx+pxX*dy);
       if(tY<=0.2||tY>70) continue;
-      const sx=((W/2)*(1+tX/tY))|0;
+      const sx=(BW/2 + (tX/tY)*(W/2))|0;
       const botY=hor+(eyeZ-(s.z-s.h/2))*H/tY, topY=hor+(eyeZ-(s.z+s.h/2))*H/tY;
       const size=botY-topY; if(size<1) continue;
       const half=size/2, left=sx-half, invS=TEX/size;
-      const x0=Math.max(0,left|0), x1=Math.min(W,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(H,botY|0);
+      const x0=Math.max(0,left|0), x1=Math.min(BW,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(BH,botY|0);
       const alpha=s.a===undefined?1:s.a;
       for(let stripe=x0;stripe<x1;stripe++){
         const texX=((stripe-left)*invS)|0; if(texX<0||texX>=TEX) continue;
         for(let y=y0;y<y1;y++){ const texY=((y-topY)*invS)|0; if(texY<0||texY>=TEX) continue;
-          if(tY>=cd[y*W+stripe]+0.15) continue;
+          if(tY>=cd[y*S+stripe]+0.15) continue;
           const c=this.tap(s.tex,texX,texY); const ca=(c>>>24);
           if(ca<12) continue;
           const k=(ca/255)*alpha;
-          const idx=y*W+stripe, o=this.px[idx];
+          const idx=y*S+stripe, o=this.px[idx];
           const src=this.fog(c, tY*0.55);
           this.px[idx]=0xFF000000
             | (this.clamp8(((o>>16)&0xFF)*(1-k)+((src>>16)&0xFF)*k)<<16)
@@ -1565,8 +1616,12 @@ class Engine {
 
   // ---- 3D polygon meshes ---------------------------------------------------
   renderMeshes(){
-    this.mdepth.fill(1e30);
+    // Reset per-pixel mesh depth, but only the rows in use — the raster is a
+    // sub-rect of a diagonal-sized buffer, so a blanket fill clears 2.3x too much.
+    { const S=this.BMAX, bw=this.BW, md=this.mdepth;
+      for(let y=0;y<this.BH;y++) md.fill(1e30, y*S, y*S+bw); }
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
+    const BW=this.BW;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle);
     const LX=0.42,LY=-0.30,LZ=0.86, LL=Math.hypot(LX,LY,LZ);
     const tris=[];
@@ -1588,7 +1643,7 @@ class Engine {
         const wy=m.pos[1]+R[3]*lx+R[4]*ly+R[5]*lz;
         const wz=m.pos[2]+R[6]*lx+R[7]*ly+R[8]*lz;
         const dx=wx-p.x, dy=wy-p.y, depth=dx*dirX+dy*dirY, right=-dx*dirY+dy*dirX;
-        return { wx,wy,wz, depth, sx:W/2*(1+right/(T*depth)), sy:hor-(wz-eyeZ)/depth*H };
+        return { wx,wy,wz, depth, sx:BW/2 + right/(T*depth)*(W/2), sy:hor-(wz-eyeZ)/depth*H };
       });
       for(const fc of m.faces){
         let clipped=false;
@@ -1617,7 +1672,7 @@ class Engine {
   // re-evaluated per pixel — a big flat face (a station solar wing filling half
   // the screen) was costing three multiplies per pixel for no reason.
   fillTri(a,b,c,col,glow){
-    const W=this.W,H=this.H;
+    const W=this.BW,H=this.BH,S=this.BMAX;
     const minX=Math.max(0,Math.floor(Math.min(a.sx,b.sx,c.sx))), maxX=Math.min(W-1,Math.ceil(Math.max(a.sx,b.sx,c.sx)));
     const minY=Math.max(0,Math.floor(Math.min(a.sy,b.sy,c.sy))), maxY=Math.min(H-1,Math.ceil(Math.max(a.sy,b.sy,c.sy)));
     if(maxX<minX||maxY<minY) return;
@@ -1631,7 +1686,7 @@ class Engine {
     let w1r=((c.sx-fx0)*(a.sy-fy0)-(c.sy-fy0)*(a.sx-fx0))*inv;
     const px=this.px, cd=this.cdepth, md=this.mdepth;
     for(let y=minY;y<=maxY;y++, w0r+=w0dy, w1r+=w1dy){
-      let w0=w0r, w1=w1r, row=y*W;
+      let w0=w0r, w1=w1r, row=y*S;
       for(let x=minX;x<=maxX;x++, w0+=w0dx, w1+=w1dx){
         if(w0<0||w1<0) continue;
         const w2=1-w0-w1; if(w2<0) continue;
@@ -1813,7 +1868,7 @@ function syncAttitude(){
   const hxy=Math.hypot(f[0],f[1]);
   if(hxy>1e-5) s.angle=Math.atan2(f[1],f[0]);        // straight up/down leaves yaw as it was
   s.slope = hxy>1e-5 ? f[2]/hxy : (f[2]>0?99:-99);
-  s.pitch = clamp(s.slope,-PITCH_SLOPE,PITCH_SLOPE)*RES_H;
+  s.pitch = pitchShear(s.slope)*RES_H;
   // roll = signed angle from the level-wings reference up to the body up, about fwd
   let side=vcross(f,[0,0,1]);
   if(Math.hypot(side[0],side[1],side[2])>1e-4){

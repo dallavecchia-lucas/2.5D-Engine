@@ -73,11 +73,27 @@ top, inverted, and round again. All thrust is body-relative, so a loop stays
 coherent.
 
 The *renderer* pitches by shearing the horizon, which cannot express "looking
-straight up", so the shear **saturates** at a fixed slope while the true nose
-direction keeps going; past the stop the reticle slides off centre to where the
-rig is actually aimed, with an edge marker. Roll is exact — an image-plane
-rotation *is* camera roll — so the world genuinely turns over at the top of a
-loop even though the pitch is an approximation.
+straight up". A shear is not a rotation: the further it is pushed the more the
+world stretches. So the shear tracks the nose exactly up to a knee (~36°) and
+then eases asymptotically onto a cap (~52°) — always moving, never wildly
+warped, and never frozen the way a hard clamp left it. Past the knee the reticle
+slides off centre to where the rig is actually aimed, with an edge marker.
+
+Roll is exact — an image-plane rotation *is* camera roll — so the world genuinely
+turns over at the top of a loop even though the pitch is an approximation.
+
+### Rolling without zooming
+
+Rotating a 16:9 framebuffer inside a 16:9 window leaves empty corners, and the
+obvious fix — scale up until it covers — ballooned the picture to **2×** and back
+twice per barrel roll. Instead the raster itself is grown to the bounding box of
+the *display rect rotated by −roll* (400×225 at level, 442×442 at 45°, 226×400 on
+its side), and the blit draws it rotated at 1:1 with no scaling at all.
+
+That would cost 2.3× the pixels at 45°, so the march also computes, per column,
+which rows of the raster actually land on screen and paints only that band. The
+painted area then equals the display area — **90,000 pixels at every roll angle**.
+A barrel roll costs nothing and distorts nothing.
 
 ## On a phone: the OB-2 handheld
 
