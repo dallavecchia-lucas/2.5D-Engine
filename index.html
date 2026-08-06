@@ -10,11 +10,14 @@
   html,body{ height:100%; background:radial-gradient(120% 80% at 50% -10%,#12151f 0%,#05070a 70%);
       color:var(--ink); font-family:'Segoe UI',system-ui,monospace; overflow:hidden; }
   #wrap{ position:fixed; inset:0; display:grid; place-items:center; }
-  #frame{ position:relative; width:min(96vw,calc(96vh*16/9)); aspect-ratio:16/9;
+  /* --arw/--arh are set from the canvas resolution at boot, so the frame always
+     matches the render buffer exactly — the canvas is never scaled unevenly. */
+  #frame{ position:relative; --arw:16; --arh:9;
+      width:min(96vw,calc(96vh*var(--arw)/var(--arh))); aspect-ratio:var(--arw)/var(--arh);
       border-radius:12px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.6),
       0 0 0 1px rgba(120,180,220,.08), inset 0 0 0 8px #000; background:#000; }
   canvas#game{ position:absolute; inset:0; width:100%; height:100%;
-      image-rendering:pixelated; display:block; }
+      object-fit:contain; image-rendering:pixelated; display:block; }
   #frame::after{ content:""; position:absolute; inset:0; pointer-events:none;
       background:radial-gradient(120% 120% at 50% 50%,transparent 58%,rgba(0,0,0,.5) 100%);
       mix-blend-mode:multiply; }
@@ -646,6 +649,10 @@ const shadowAt=(x,y)=>{ const cx=x|0,cy=y|0; if(cx<0||cy<0||cx>=GW||cy>=GH) retu
 const canvas=document.getElementById("game");
 const RES_W=400, RES_H=225;
 canvas.width=RES_W; canvas.height=RES_H;
+// the display frame takes its aspect from the buffer, so changing RES_* can
+// never leave the canvas stretched to a mismatched box
+const frameEl=document.getElementById("frame");
+frameEl.style.setProperty("--arw",RES_W); frameEl.style.setProperty("--arh",RES_H);
 
 class Engine {
   constructor(){
@@ -658,7 +665,17 @@ class Engine {
     this.zbuf=new Float32Array(RES_W);            // per-column wall depth (legacy)
     this.mdepth=new Float32Array(RES_W*RES_H);    // per-pixel depth for the 3D mesh pass
     this.cdepth=new Float32Array(RES_W*RES_H);    // per-pixel depth of the column pass (floors/walls/risers) → per-pixel mesh & sprite occlusion
-    this.fov=Math.PI/3; this.T=Math.tan(this.fov/2);
+    // ---- projection: ONE focal length drives BOTH axes -------------------
+    // A perspective projection is only undistorted when the same pixels-per-
+    // world-unit scale is used horizontally and vertically. Author the VERTICAL
+    // field of view, turn it into a focal length in pixels, then derive the
+    // horizontal ray-fan half-width T from the aspect ratio — that way the
+    // horizontal fov follows the resolution instead of fighting it, and pixels
+    // stay square at 400×225, 16:9, 4:3 or anything else.
+    this.vfov=2*Math.atan(0.5);                     // 53.1° vertical
+    this.focal=(this.H/2)/Math.tan(this.vfov/2);    // px per world unit at depth 1 (=225 at 225p)
+    this.T=(this.W/2)/this.focal;                   // ray-fan half-width at depth 1
+    this.fov=2*Math.atan(this.T);                   // → 83.3° horizontal on 16:9
     this.player={ x:6.0, y:6.0, z:0, vz:0, grounded:true, angle:1.1, pitch:0, roll:0 };
     this.cam={ x:6.0, y:6.0, z:EYE_OFF, angle:1.1, pitch:0, roll:0 };   // the actual render pose
     this.thirdPerson=false;                                  // 3rd-person: GTA-style over-the-shoulder chase
@@ -721,7 +738,7 @@ class Engine {
   // ---- height-field column march ------------------------------------------
   renderColumns(){
     const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ;
-    const cosA=Math.cos(p.angle), sinA=Math.sin(p.angle), T=this.T;
+    const cosA=Math.cos(p.angle), sinA=Math.sin(p.angle), T=this.T, FL=this.focal;
     const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.px, cd=this.cdepth;
     const clampRow=v=> v<0?0 : v>H?H : (v|0);
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
@@ -748,11 +765,11 @@ class Engine {
 
         // --- floor of current segment (curF) ---
         if(curF<eyeZ){
-          const yFar=clampRow(hor + (eyeZ-curF)*H/dist);   // = screenY(curF,dist), below horizon
+          const yFar=clampRow(hor + (eyeZ-curF)*FL/dist);   // = screenY(curF,dist), below horizon
           const ftex=flr[curFT];
           const water=(curFT===3);
           for(let y=floorLimit-1; y>=yFar; y--){
-            const rd=(eyeZ-curF)*H/(y-hor);
+            const rd=(eyeZ-curF)*FL/(y-hor);
             let wx=p.x+rdx*rd, wy=p.y+rdy*rd;
             if(water){ const t=this.time; wx+=Math.sin(wy*3.5+t*1.6)*0.05; wy+=Math.cos(wx*3.5+t*1.6)*0.05; }  // organic wave
             let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
@@ -768,8 +785,8 @@ class Engine {
         // old code filled from ceilLimit(=0, the zenith) with no floor clamp, so
         // an occluded cella ceiling leaked dark ceiling texture across the sky.
         if(curC<SKY && curC>eyeZ){
-          const yFar=clampRow(hor - (curC-eyeZ)*H/dist);          // far edge (this dist)
-          const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);     // near edge (entry dist)
+          const yFar=clampRow(hor - (curC-eyeZ)*FL/dist);          // far edge (this dist)
+          const yNear=clampRow(hor - (curC-eyeZ)*FL/prevDist);     // near edge (entry dist)
           const bot=Math.min(yFar,floorLimit);
           if(yNear>ceilLimit){   // open air between the last cap and this ceiling's edge
             const gapBot=Math.min(yNear,floorLimit);
@@ -777,7 +794,7 @@ class Engine {
             if(gapBot>ceilLimit) ceilLimit=gapBot;
           }
           for(let y=ceilLimit; y<bot; y++){
-            const rd=(curC-eyeZ)*H/(hor-y);
+            const rd=(curC-eyeZ)*FL/(hor-y);
             const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
             pxA[y*W+x]=this.fog(this.shade(this.tap(ceilT,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),0.8), rd); cd[y*W+x]=rd;
           }
@@ -786,12 +803,12 @@ class Engine {
 
         // --- floor RISER (step up) → a wall face from curF to nF ---
         if(nF>curF){
-          const yTop=clampRow(hor - (nF-eyeZ)*H/dist);
-          const yBot=clampRow(hor + (eyeZ-curF)*H/dist);
+          const yTop=clampRow(hor - (nF-eyeZ)*FL/dist);
+          const yBot=clampRow(hor + (eyeZ-curF)*FL/dist);
           const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
           if(b>a){
             let wcoord=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wcoord-=Math.floor(wcoord);
-            const texX=(wcoord*TEX)|0, wtex=wallT[nWT], shd=(side===1)?0.74:1.0, invH=dist/H;
+            const texX=(wcoord*TEX)|0, wtex=wallT[nWT], shd=(side===1)?0.74:1.0, invH=dist/FL;
             for(let y=a;y<b;y++){
               const z=eyeZ+(hor-y)*invH; const ty=(Math.floor(z*TEX)&(TEX-1));
               let c=this.tap(wtex,texX,ty); if(shd!==1)c=this.shade(c,shd);
@@ -803,12 +820,12 @@ class Engine {
         }
         // --- ceiling RISER (step down) → soffit facing you ---
         if(curC<SKY && nC<curC){
-          const yTop=clampRow(hor - (curC-eyeZ)*H/dist);
-          const yBot=clampRow(hor - (nC-eyeZ)*H/dist);
+          const yTop=clampRow(hor - (curC-eyeZ)*FL/dist);
+          const yBot=clampRow(hor - (nC-eyeZ)*FL/dist);
           const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
           if(b>a){
             let wcoord=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wcoord-=Math.floor(wcoord);
-            const texX=(wcoord*TEX)|0, invH=dist/H;
+            const texX=(wcoord*TEX)|0, invH=dist/FL;
             for(let y=a;y<b;y++){
               const z=eyeZ+(hor-y)*invH; const ty=(Math.floor(z*TEX)&(TEX-1));
               pxA[y*W+x]=this.fog(this.shade(this.tap(wallT[0],texX,ty),0.6),dist); cd[y*W+x]=dist;
@@ -842,7 +859,7 @@ class Engine {
 
   // ---- billboard sprites (floor-anchored, z-tested) -----------------------
   renderSprites(){
-    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
+    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T, FL=this.focal;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle), pxX=-Math.sin(p.angle)*T, pxY=Math.cos(p.angle)*T;
     const invDet=1/(pxX*dirY-dirX*pxY);
     this.sprites.sort((a,b)=>((p.x-b.x)**2+(p.y-b.y)**2)-((p.x-a.x)**2+(p.y-a.y)**2));
@@ -851,14 +868,18 @@ class Engine {
       const tX=invDet*(dirY*dx-dirX*dy), tY=invDet*(-pxY*dx+pxX*dy);
       if(tY<=0.15) continue;
       const sx=((W/2)*(1+tX/tY))|0;
-      const botY=hor+(eyeZ-s.z)*H/tY, topY=hor+(eyeZ-(s.z+s.h))*H/tY;
+      const botY=hor+(eyeZ-s.z)*FL/tY, topY=hor+(eyeZ-(s.z+s.h))*FL/tY;
       const size=botY-topY; if(size<1) continue;
-      const half=size/2, left=sx-half, invS=TEX/size;
+      // width comes from the sprite's own world width (default: square in WORLD
+      // units, not screen pixels) through the same focal length as the height —
+      // scaling both from `size` stretched any non-square billboard.
+      const wide=(s.w||s.h)*FL/tY;
+      const half=wide/2, left=sx-half, invX=TEX/wide, invY=TEX/size;
       const x0=Math.max(0,left|0), x1=Math.min(W,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(H,botY|0);
       const cd=this.cdepth;
       for(let stripe=x0;stripe<x1;stripe++){
-        const texX=((stripe-left)*invS)|0; if(texX<0||texX>=TEX) continue;
-        for(let y=y0;y<y1;y++){ const texY=((y-topY)*invS)|0; if(texY<0||texY>=TEX) continue;
+        const texX=((stripe-left)*invX)|0; if(texX<0||texX>=TEX) continue;
+        for(let y=y0;y<y1;y++){ const texY=((y-topY)*invY)|0; if(texY<0||texY>=TEX) continue;
           if(tY>=cd[y*W+stripe]+0.2) continue;   // per-pixel: stairs/walls in front hide the covered part
           const c=this.tap(s.tex,texX,texY); if((c&0xFF000000)===0) continue;
           this.px[y*W+stripe]=this.fog(c,tY);
@@ -870,7 +891,7 @@ class Engine {
   // ---- 3D polygon meshes (gathered, depth-sorted, wall-occluded) ----------
   renderMeshes(){
     this.mdepth.fill(1e30);    // reset per-pixel mesh depth so faces occlude each other correctly
-    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
+    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, FL=this.focal;
     const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle);
     const LX=0.35,LY=0.28,LZ=0.9, LL=Math.hypot(LX,LY,LZ);
     const tris=[];
@@ -883,7 +904,8 @@ class Engine {
         const wy=m.pos[1]+R[3]*lx+R[4]*ly+R[5]*lz;
         const wz=m.pos[2]+R[6]*lx+R[7]*ly+R[8]*lz;
         const dx=wx-p.x, dy=wy-p.y, depth=dx*dirX+dy*dirY, right=-dx*dirY+dy*dirX;
-        return { wx,wy,wz, depth, sx:W/2*(1+right/(T*depth)), sy:hor-(wz-eyeZ)/depth*H };
+        // W/2/(T*depth) === FL/depth — the same px-per-unit scale on both axes
+        return { wx,wy,wz, depth, sx:W/2+right*FL/depth, sy:hor-(wz-eyeZ)*FL/depth };
       });
       for(const fc of m.faces){
         // near-plane clip: reject the face if ANY of its vertices are too close
@@ -1053,8 +1075,11 @@ const mini=document.getElementById("mini"), mg=mini.getContext("2d");
 let showMini=true;
 function drawMini(){
   mini.style.display=showMini?"block":"none"; if(!showMini) return;
-  const cs=mini.width/GW;
-  mg.fillStyle="#0a0e12"; mg.fillRect(0,0,mini.width,mini.height);
+  // square cells + centring: a non-square grid letterboxes instead of stretching
+  const cs=Math.min(mini.width/GW,mini.height/GH);
+  const ox=(mini.width-GW*cs)/2, oy=(mini.height-GH*cs)/2;
+  mg.setTransform(1,0,0,1,ox,oy);
+  mg.fillStyle="#0a0e12"; mg.fillRect(-ox,-oy,mini.width,mini.height);
   for(let y=0;y<GH;y++)for(let x=0;x<GW;x++){ const f=F[y][x],c=C[y][x];
     if(f>=c){ mg.fillStyle="#2b3a34"; }                         // wall/column
     else if(c>=SKY){ mg.fillStyle="#20364a"; }                  // open-air
@@ -1065,6 +1090,7 @@ function drawMini(){
   mg.fillStyle="#ffd35a"; mg.beginPath(); mg.arc(p.x*cs,p.y*cs,2,0,7); mg.fill();
   mg.strokeStyle="#ffd35a"; mg.beginPath(); mg.moveTo(p.x*cs,p.y*cs);
   mg.lineTo((p.x+Math.cos(p.angle)*1.6)*cs,(p.y+Math.sin(p.angle)*1.6)*cs); mg.stroke();
+  mg.setTransform(1,0,0,1,0,0);
 }
 
 // ---- main loop -------------------------------------------------------------

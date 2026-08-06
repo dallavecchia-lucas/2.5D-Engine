@@ -11,6 +11,28 @@ Open it in any browser — no build step.
 **Controls:** `WASD` move · `Space` jump · `←/→` turn · `↑/↓` or mouse look ·
 `Q/E` roll · `R` reset · `Shift` run · `M` map · `V` 1st/3rd-person.
 
+## Projection — one focal length, square pixels
+
+Everything the engine draws (floors, ceilings, riser walls, billboards, polygon
+meshes) is projected with a **single focal length in pixels**, `engine.focal`.
+Author the **vertical** field of view; the horizontal ray-fan half-width follows
+from the aspect ratio:
+
+```
+focal = (RES_H/2) / tan(vfov/2)     // px per world unit at depth 1
+T     = (RES_W/2) / focal           // ray-fan half-width → hfov = 2·atan(T)
+screenX = W/2 + right * focal/depth
+screenY = horizon - (z - eyeZ) * focal/depth
+```
+
+Using a different scale per axis is what makes a scene look squashed: the
+horizontal scale used to come from the fov (`(W/2)/tan(fov/2)` = 346 px) while
+the vertical one was hardcoded to the buffer height (`H` = 225 px), so every
+world unit rendered 1.54× wider than it was tall. Keep both axes on `focal` and
+a 1×1×1 cube measures the same in x and y at any resolution. The display frame
+takes its `aspect-ratio` from `RES_W`/`RES_H` at boot for the same reason — the
+canvas is never scaled unevenly into a mismatched box.
+
 ## The asset gallery
 
 The gallery room holds hand-built polygon assets. Historically every asset was
