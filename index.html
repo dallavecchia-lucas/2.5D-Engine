@@ -407,14 +407,16 @@
     tunnel and fly down it, melt a shaft with the cutting laser, or lob a charge and
     blow a crater clean through. The good ore is never on the surface; the shiny
     stones sit deep in the core. Fill the hold, dock at the refinery, sell, go deeper.</p>
-    <p style="color:#7fa0b4">Pitch and roll have no stops. Hold the nose up and you
-    will come over the top, inverted, and round again.</p>
+    <p style="color:#7fa0b4">Flight assist holds the nose short of vertical so you can
+    sit and stare straight down a shaft. Kill it with <kbd>X</kbd> and pitch has no
+    stops at all — hold the nose up and you come over the top, inverted, and round again.</p>
     <div class="keys" id="keysDesk">
       <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> thrust · <kbd>Space</kbd>/<kbd>C</kbd> up · down ·
       <kbd>Shift</kbd> boost · <kbd>Mouse</kbd>/<kbd>←→↑↓</kbd> fly · <kbd>Q</kbd><kbd>E</kbd> roll 360°<br>
       <kbd>LMB</kbd>/<kbd>F</kbd> fire tool · <kbd>1</kbd> drill · <kbd>2</kbd> laser · <kbd>3</kbd> bomb ·
       <kbd>Wheel</kbd> cycle · <kbd>T</kbd> dock<br>
-      <kbd>X</kbd> dampeners · <kbd>V</kbd> chase cam · <kbd>M</kbd> radar · <kbd>R</kbd> level out
+      <kbd>X</kbd> flight assist (off = free attitude, for loops) · <kbd>V</kbd> chase cam ·
+      <kbd>M</kbd> radar · <kbd>R</kbd> level out
     </div>
     <div class="keys" id="keysPad">
       <kbd>✛</kbd> fly the nose · <kbd>B</kbd> thrust · <kbd>A</kbd> mine · <kbd>X</kbd><kbd>Y</kbd> up · down<br>
@@ -522,8 +524,8 @@ const RES_W=400, RES_H=225;
 // stretches, and a hard clamp also made the view FREEZE while the nose kept going.
 // So the shear tracks the nose exactly up to PITCH_KNEE and then eases onto
 // PITCH_CAP asymptotically — always moving, never wildly warped.
-const PITCH_KNEE = 0.85;     // slope (≈40°) below which the shear is exact
-const PITCH_CAP  = 1.45;     // slope (≈55°) the shear approaches but never exceeds
+const PITCH_KNEE = 0.90;     // slope (≈42°) below which the shear is exact
+const PITCH_CAP  = 1.55;     // slope (≈57°) the shear approaches but never exceeds
 function pitchShear(slope){
   const a=Math.abs(slope);
   if(a<=PITCH_KNEE) return slope;
@@ -1328,6 +1330,17 @@ class Engine {
       ctx.fillRect(cx-1,cy-12,2,4); ctx.fillRect(cx-1,cy+8,2,4);
     }
     ctx.globalAlpha=0.55; ctx.fillRect(cx-1,cy-1,2,2);
+    // Pitch-limit carets. The horizon shear stops following the nose past the knee,
+    // and with a locked reticle there is otherwise nothing to say so — which is how
+    // you end up pushing the nose straight through the vertical by accident.
+    const over=(Math.abs(SHIP.slope)-PITCH_KNEE)/(PITCH_CAP-PITCH_KNEE);
+    if(over>0){
+      const k=Math.min(1,over), d=SHIP.slope>0?-1:1, ey=(d<0?11:H-11);
+      ctx.globalAlpha=0.25+0.5*k; ctx.strokeStyle=col; ctx.lineWidth=1;
+      for(let i=0;i<2;i++){ const o=i*4*d;
+        ctx.beginPath();
+        ctx.moveTo(cx-7, ey+o); ctx.lineTo(cx, ey-4*d+o); ctx.lineTo(cx+7, ey+o); ctx.stroke(); }
+    }
     // drill/laser progress arc on the aimed cell
     if(SHIP.aimProgress>0){
       ctx.globalAlpha=0.95; ctx.beginPath();
@@ -1870,22 +1883,53 @@ function syncAttitude(){
   u=vnorm([u[0]-f[0]*d, u[1]-f[1]*d, u[2]-f[2]*d]);
   if(!isFinite(u[0])||!isFinite(u[1])||!isFinite(u[2])) u=[0,0,1];
   s.up=u;
+  s.side = vcross(u,f);                               // body "left"; strafing axis
+
   const hxy=Math.hypot(f[0],f[1]);
-  if(hxy>1e-5) s.angle=Math.atan2(f[1],f[0]);        // straight up/down leaves yaw as it was
-  s.slope = hxy>1e-5 ? f[2]/hxy : (f[2]>0?99:-99);
+  // Hold the bearing inside a narrow cone about the vertical. atan2 of a vanishing
+  // horizontal component swings 180° for a hair of off-plane error, and that swing
+  // is what spun the picture as the nose came up on 90°.
+  if(hxy>0.06) s.angle=Math.atan2(f[1],f[0]);
+  s.slope = hxy>1e-6 ? f[2]/hxy : (f[2]>0?1e6:-1e6);
+
   const vs = pitchShear(s.slope);
   s.pitch = vs*RES_H;
   // the sight line: yaw of the nose, but the vertical the renderer can actually show
   const vn = Math.hypot(1,vs);
-  s.viewDir = [Math.cos(s.angle)/vn, Math.sin(s.angle)/vn, vs/vn];
-  // roll = signed angle from the level-wings reference up to the body up, about fwd
-  let side=vcross(f,[0,0,1]);
-  if(Math.hypot(side[0],side[1],side[2])>1e-4){
-    side=vnorm(side);
-    const lvl=vnorm(vcross(side,f));
-    s.roll = ROLL_SIGN*Math.atan2(vdot(vcross(lvl,u),f), vdot(lvl,u));
+  const vd = [Math.cos(s.angle)/vn, Math.sin(s.angle)/vn, vs/vn];
+  s.viewDir = vd;
+
+  // Bank is measured about the SIGHT LINE, not about the nose. Measuring it about
+  // the nose is a gimbal lock: the level reference there is f × ẑ, which vanishes
+  // as the nose approaches vertical, so the derived roll ran away exactly when you
+  // were trying to look straight down. The sight line's elevation is capped by the
+  // shear, so its reference stays well conditioned, and the body up can never come
+  // within 55° of it.
+  const sv=vnorm(vcross(vd,[0,0,1]));
+  const lvl=vnorm(vcross(sv,vd));
+  const du=vdot(u,vd);
+  const upP=vnorm([u[0]-vd[0]*du, u[1]-vd[1]*du, u[2]-vd[2]*du]);
+  s.roll = ROLL_SIGN*Math.atan2(vdot(vcross(lvl,upP),vd), vdot(lvl,upP));
+}
+
+// Pitch the rig, easing off authority as the nose nears vertical. Without it the
+// nose sails straight through the pole while you are only trying to look down, and
+// on the far side the heading flips and the world turns over. A committed loop still
+// gets through — it just has a detent at the top.
+const PITCH_LIMIT=Math.sin(87*Math.PI/180);   // how close to vertical assist allows
+function pitchRig(rad){
+  const s=SHIP, side=vnorm(vcross(s.up,s.fwd));
+  let a=rad*(1-0.85*Math.pow(Math.abs(s.fwd[2]),16));
+  // With flight assist on, the nose stops just short of vertical. Otherwise holding
+  // "look down" tips you over the top: the heading flips, the world turns over, and
+  // what you wanted — a steady look down — is impossible to settle on. Assist off
+  // gives the attitude back for loops and aerobatics.
+  if(s.damp){
+    if(a>0 && s.fwd[2]<=-PITCH_LIMIT) a=0;
+    if(a<0 && s.fwd[2]>= PITCH_LIMIT) a=0;
   }
-  s.side = vcross(u,f);                               // body "left"; strafing axis
+  s.fwd=vrot(s.fwd, side, a);
+  s.up =vrot(s.up , side, a);
 }
 function aimRay(range){
   const s=SHIP, [dx,dy,dz]=aimDir();
@@ -2157,7 +2201,8 @@ addEventListener("keydown",e=>{
   if(k==="3") SHIP.tool=2;
   if(k==="m") showRadar=!showRadar;
   if(k==="v") setView(!engine.thirdPerson);
-  if(k==="x"){ SHIP.damp=!SHIP.damp; toast(SHIP.damp?"DAMPENERS ON":"DAMPENERS OFF"); }
+  if(k==="x"){ SHIP.damp=!SHIP.damp;
+    toast(SHIP.damp?"FLIGHT ASSIST ON — PITCH LIMITED":"FLIGHT ASSIST OFF — FREE ATTITUDE"); }
   if(k==="t" && nearStation()) dock();
   if(k==="f"&&SHIP.tool===2) throwBomb();
   if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(k)) e.preventDefault();
@@ -2173,9 +2218,7 @@ document.addEventListener("pointerlockchange",()=>pointerLocked=(document.pointe
 addEventListener("mousemove",e=>{ if(!pointerLocked||SHIP.docked||SHIP.dead) return;
   const s=SHIP;
   if(e.movementX){ s.fwd=vrot(s.fwd, s.up, e.movementX*0.0024); }
-  if(e.movementY){ const side=vnorm(vcross(s.up,s.fwd));
-    s.fwd=vrot(s.fwd, side, e.movementY*0.0024);
-    s.up =vrot(s.up , side, e.movementY*0.0024); }
+  if(e.movementY) pitchRig(e.movementY*0.0024);
 });
 addEventListener("mousedown",e=>{ if(!started||SHIP.docked||SHIP.dead) return;
   if(e.button===0){ mouseFire=true; if(SHIP.tool===2) throwBomb(); }
@@ -2265,7 +2308,7 @@ function update(dt){
   const pitIn = (keys["arrowdown"]?1:0)-(keys["arrowup"]?1:0);
   const rolIn = (keys["e"]?1:0)-(keys["q"]?1:0);
   if(yawIn) s.fwd=vrot(s.fwd, s.up, yawIn*turn);
-  if(pitIn){ s.fwd=vrot(s.fwd, side, pitIn*ps); s.up=vrot(s.up, side, pitIn*ps); }
+  if(pitIn) pitchRig(pitIn*ps);
   if(rolIn) s.up=vrot(s.up, s.fwd, rolIn*rs);
   if(keys["r"]){                                   // level the wings and the nose
     const k=Math.min(1,dt*3.2);

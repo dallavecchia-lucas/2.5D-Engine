@@ -17,7 +17,7 @@ back to the refinery. Open it in any browser — no build step.
 | `LMB` or `F` | fire the selected tool |
 | `1` `2` `3` / wheel / `RMB` | drill · laser · bomb |
 | `T` | dock at the refinery (when in range) |
-| `X` | inertial dampeners · `V` chase cam · `M` radar |
+| `X` | flight assist — off gives free attitude, for loops · `V` chase cam · `M` radar |
 
 ## The rock model
 
@@ -71,6 +71,20 @@ The rig carries a full 3D body frame (`fwd` + `up`) rather than clamped euler
 angles, so pitch and roll have no limits — hold the nose up and you come over the
 top, inverted, and round again. All thrust is body-relative, so a loop stays
 coherent.
+
+Bank is measured **about the sight line, not about the nose**. Measuring it about
+the nose is a gimbal lock: the level reference there is `f × ẑ`, which vanishes as
+the nose approaches vertical, so the derived roll ran away exactly when you were
+trying to look straight down — the view would start spinning instead of pitching.
+The sight line's elevation is capped by the shear, so its reference never
+degenerates. The bearing is likewise frozen inside a narrow cone about the
+vertical, where `atan2` of a vanishing horizontal component swings 180° for a hair
+of off-plane error.
+
+Pitch authority also eases off near the vertical, and **flight assist** (`X`, on by
+default) stops the nose 87° from level. Without that, holding "look down" tips you
+over the top: the heading flips, the world turns over, and a steady look down is
+impossible to settle on. Assist off restores the full 360° for loops.
 
 The *renderer* pitches by shearing the horizon, which cannot express "looking
 straight up". A shear is not a rotation: the further it is pushed the more the
