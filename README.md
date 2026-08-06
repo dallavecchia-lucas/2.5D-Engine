@@ -89,6 +89,15 @@ is off screen anyway.
 Roll is exact — an image-plane rotation *is* camera roll — so the world genuinely
 turns over at the top of a loop even though the pitch is an approximation.
 
+### The attitude ball
+
+Because the horizon shear saturates, the view stops being a reliable orientation
+cue exactly when you need one — inverted, over the top of a loop. So the HUD
+carries a gyro horizon under the radar, read from the **true body frame** rather
+than from the rendered view: pitch ladder, bank scale, a fixed rig symbol and a
+heading readout. Like a real ADI it rolls through 180° over the top of a loop and
+shows ground-over-sky when you are inverted.
+
 ### Rolling without zooming
 
 Rotating a 16:9 framebuffer inside a 16:9 window leaves empty corners, and the
@@ -129,15 +138,6 @@ Every pad control writes into the same key map the keyboard uses, so the
 simulation has exactly one input path — the deck is a virtual keyboard bolted to
 the case. Desktop is untouched: the case containers are `display:contents` and
 every piece of chrome is `display:none`, so `#frame` stays exactly where it was.
-
-### The attitude ball
-
-Because the horizon shear saturates, the view stops being a reliable orientation
-cue exactly when you need one — inverted, over the top of a loop. So the HUD
-carries a gyro horizon under the radar, read from the **true body frame** rather
-than from the rendered view: pitch ladder, bank scale, a fixed rig symbol and a
-heading readout. Like a real ADI it rolls through 180° over the top of a loop and
-shows ground-over-sky when you are inverted.
 
 ## Tools
 
