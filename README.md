@@ -17,7 +17,7 @@ back to the refinery. Open it in any browser — no build step.
 | `LMB` or `F` | fire the selected tool |
 | `1` `2` `3` / wheel / `RMB` | drill · laser · bomb |
 | `T` | dock at the refinery (when in range) |
-| `X` | flight assist — off gives free attitude, for loops · `V` chase cam · `M` radar |
+| `X` | flight assist — damps drift · `V` chase cam · `M` radar |
 
 ## The rock model
 
@@ -65,52 +65,71 @@ the column, and if the cut reaches `RT` the roof breaks and the column opens to
 space. Drill a shallow seam and you get an open trench; go deep and you get a
 gallery you can fly down.
 
-## Flying: a real attitude, a sheared view
+## Flying: a full 360° in every axis
 
 The rig carries a full 3D body frame (`fwd` + `up`) rather than clamped euler
 angles, so pitch and roll have no limits — hold the nose up and you come over the
 top, inverted, and round again. All thrust is body-relative, so a loop stays
-coherent.
+coherent. The crosshair is locked to the middle of the screen and the tools fire
+along the nose, which is the same ray: the renderer follows the nose exactly, at
+every attitude, so the reticle is honest everywhere.
 
-Bank is measured **about the sight line, not about the nose**. Measuring it about
-the nose is a gimbal lock: the level reference there is `f × ẑ`, which vanishes as
-the nose approaches vertical, so the derived roll ran away exactly when you were
-trying to look straight down — the view would start spinning instead of pitching.
-The sight line's elevation is capped by the shear, so its reference never
-degenerates. The bearing is likewise frozen inside a narrow cone about the
-vertical, where `atan2` of a vanishing horizontal component swings 180° for a hair
-of off-plane error.
+### The vertical projection
 
-Pitch authority also eases off near the vertical, and **flight assist** (`X`, on by
-default) stops the nose 87° from level. Without that, holding "look down" tips you
-over the top: the heading flips, the world turns over, and a steady look down is
-impossible to settle on. Assist off restores the full 360° for loops.
+The renderer pitches by a **true perspective vertical mapping**, not by shearing
+the horizon:
 
-The *renderer* pitches by shearing the horizon, which cannot express "looking
-straight up". A shear is not a rotation: the further it is pushed the more the
-world stretches. So the shear tracks the nose exactly up to a knee (~40°) and
-then eases asymptotically onto a cap (~55°) — always moving, never wildly
-warped, and never frozen the way a hard clamp left it.
+```
+row = BH/2 − H·(t·ch − sh)/(ch + t·sh)      (ch, sh) = cos, sin of the pitch
+                                            t = rise over horizontal run
+```
 
-The crosshair is **locked to the middle of the screen** and the tools fire along
-the *sight line* rather than along the nose. Past the knee those diverge, and
-letting the tools follow the nose would force the crosshair to slide off centre
-to stay honest — which is worse: a reticle that detaches mid-loop. This way the
-reticle never moves and you always hit what is under it. The cost is that you
-cannot aim steeper than the cap, which is fine, because past the cap the target
-is off screen anyway.
+A shear is that formula with the denominator dropped. It keeps the offset but
+loses the foreshortening, so pushed past ~50° it magnifies the ground into a thin
+smeared annulus. That is why every engine of this kind caps its pitch — and the
+cap is what broke looping, because a capped view can never reach the vertical.
 
-Roll is exact — an image-plane rotation *is* camera roll — so the world genuinely
-turns over at the top of a loop even though the pitch is an approximation.
+The pitch is also carried round the **full circle** rather than folded into ±90°.
+A nose that comes over the top can be written two ways — `(bearing, pitch)` or
+`(bearing + 180°, 180° − pitch, roll + 180°)` — and the naive `atan2`
+decomposition switches between them at the pole. Both describe the same attitude,
+but they do not *render* the same, because a column of this raster is a fixed
+azimuth: flipping the bearing negates the vertical axis and leaves the horizontal
+one alone, so the picture comes back mirrored. So the decomposition picks whichever
+branch keeps the bearing continuous, and the pitch is free to run to ±180°.
+Measured over a lap around an asteroid with the nose held on its centre, the
+worst frame-to-frame change is now 2× the median and falls on the fast near pass,
+not at the half-moons.
+
+### Two bands per column
+
+The horizontal component of the ray at row `y` is `ch − k·sh`. Where that changes
+sign the rays turn round and look **backward over the pole** — which is simply
+true: at 70° down, the bottom of the screen really is behind you. So a column is
+marched as up to two bands, one along the bearing and one against it. The
+backward band numbers its rows from the bottom (`r = BH − y`), which restores the
+"farther away means nearer the middle" ordering the span logic depends on, so it
+is the *same* march code with the pixel stride flipped. Below ~63° of pitch the
+split is off screen and there is only one band, at no extra cost.
+
+Roll is exact — an image-plane rotation *is* camera roll.
+
+One limit survives, and it is architectural: a column of this raster *is* an
+azimuth, and azimuth is undefined at the pole. Billboards and meshes are projected
+against the horizontal march axis, which collapses there, so anything within about
+2° of the exact vertical at close range (a loose ore chunk directly beneath you at
+90.0° of pitch) drops out until you are a couple of degrees off it. The height
+field itself is unaffected — it is marched, not projected.
 
 ### The attitude ball
 
-Because the horizon shear saturates, the view stops being a reliable orientation
-cue exactly when you need one — inverted, over the top of a loop. So the HUD
-carries a gyro horizon under the radar, read from the **true body frame** rather
-than from the rendered view: pitch ladder, bank scale, a fixed rig symbol and a
-heading readout. Like a real ADI it rolls through 180° over the top of a loop and
-shows ground-over-sky when you are inverted.
+Out here the view is rock and stars with no horizon in it, so over the top of a
+loop there is nothing in the picture to tell you which way up you are. The HUD
+carries a gyro horizon under the radar, read from the **true body frame** in the
+conventional decomposition — not the renderer's, which carries the nose past 90°
+and calls the far side of a loop "bank zero". Pitch ladder, bank scale, a fixed
+rig symbol and a heading readout. Like a real ADI it rolls through 180° over the
+top of a loop and shows ground-over-sky when you are inverted.
 
 ### Rolling without zooming
 
@@ -192,7 +211,9 @@ them. Changes worth knowing about:
   precomputed ray-traced shadow map (re-baked lazily as you reshape the terrain).
 - Fog and the sky are table-driven. Both were per-pixel `Math.exp`/`Math.pow`
   before; the sky is now a baked azimuth × elevation panorama with the star
-  layers hashed in live.
+  layers hashed in live. Elevation is baked per band per frame alongside the row
+  tangents, so the stars hash against a sky direction rather than a raster row —
+  they stay put in the sky instead of sliding with the view.
 - The corner vignette is composited into the framebuffer. As a DOM layer with
   `mix-blend-mode: multiply` it forced a full-page composite every frame and cost
   half the framerate on its own.

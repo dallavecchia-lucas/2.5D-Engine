@@ -29,8 +29,8 @@
   #radarBox{ position:absolute; right:10px; top:9px; display:flex; flex-direction:column;
       align-items:flex-end; gap:7px; }
   #radarBox .rrow{ display:flex; gap:6px; align-items:flex-start; }
-  /* attitude ball — the one orientation reference that stays true when the
-     horizon shear saturates, which is exactly when you need it most */
+  /* attitude ball — out here the view is rock and stars, so over the top of a loop
+     this is the only thing that tells you which way up you are */
   #adi{ width:84px; height:84px; opacity:.94; filter:drop-shadow(0 2px 5px rgba(0,0,0,.6)); }
   #radar{ image-rendering:pixelated; border:1px solid rgba(140,190,220,.25); border-radius:4px;
       background:#04070c; width:132px; height:132px; opacity:.92; }
@@ -515,23 +515,28 @@ const FOGIN = 3.0;           // … multiplied by this inside rock (headlamp fal
 const EYE_OFF = 0.0;         // the eye IS the ship
 const RES_W=400, RES_H=225;
 // The rig carries a full 3D orientation (fwd + up), so pitch and roll have no
-// limits and you can fly a complete loop. The RENDERER still pitches by shearing
-// the horizon, which cannot express "looking straight up", so the shear
-// saturates at this slope while the true nose direction keeps going. Past the
-// stop you are staring at open sky anyway, and roll — which is an exact image
-// rotation — still carries the world over the top.
-// A horizon shear is not a rotation: the further it is pushed the more the world
-// stretches, and a hard clamp also made the view FREEZE while the nose kept going.
-// So the shear tracks the nose exactly up to PITCH_KNEE and then eases onto
-// PITCH_CAP asymptotically — always moving, never wildly warped.
-const PITCH_KNEE = 0.90;     // slope (≈42°) below which the shear is exact
-const PITCH_CAP  = 1.55;     // slope (≈57°) the shear approaches but never exceeds
-function pitchShear(slope){
-  const a=Math.abs(slope);
-  if(a<=PITCH_KNEE) return slope;
-  const span=PITCH_CAP-PITCH_KNEE;
-  return Math.sign(slope)*(PITCH_KNEE + span*(1-Math.exp(-(a-PITCH_KNEE)/span)));
-}
+// limits and you can fly a complete loop. The RENDERER pitches by a TRUE
+// PERSPECTIVE vertical mapping rather than by shearing the horizon:
+//
+//     row = BH/2 - H*(t - s)/(1 + t*s)      s = tan(pitch), t = rise over run
+//
+// A shear is that formula with the (1 + t*s) denominator dropped. It keeps the
+// offset but loses the foreshortening, so pushed past ~50° it magnifies the ground
+// into a thin smeared annulus — which is why it used to be capped, and the cap is
+// what broke the loop: a capped view can never reach the vertical.
+//
+// The renderer works in (ch, sh) = (cos, sin) of the pitch rather than in the slope,
+// because the pitch is carried round the FULL CIRCLE, not folded into ±90°. Folding
+// it is the other half of the old bug. A nose that comes over the top can be written
+// two ways — (bearing, pitch) or (bearing+180°, 180°-pitch, roll+180°) — and the
+// naive atan2 decomposition switches between them at the pole. Those two describe
+// the same attitude, but they do NOT render the same, because a column of this
+// raster is a fixed AZIMUTH: flipping the bearing negates the vertical axis and
+// leaves the horizontal one alone, so the picture comes back mirrored. So the
+// decomposition picks whichever branch keeps the bearing continuous, and the pitch
+// is free to run to ±180°. Rows whose ray points backward (there are always two such
+// bands once the pitch is steep) are marched with the direction reversed; see
+// Engine.renderColumns().
 const ROLL_SIGN = -1;        // sign that makes an image rotation match a roll input
 
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -1202,6 +1207,9 @@ class Engine {
     this.cdepth=new Float32Array(BM*BM);
     this.mdepth=new Float32Array(BM*BM);
     this.colLo=new Int32Array(BM); this.colHi=new Int32Array(BM);   // per-column visible band
+    // per-frame row tables: vertical tangent and sky elevation, one set per band
+    this.TANF=new Float64Array(BM+2); this.TANB=new Float64Array(BM+2);
+    this.SKYF=new Int32Array(BM+2);   this.SKYB=new Int32Array(BM+2);
     // scratch for the column march's deferred spans (see renderColumns)
     const JN=8;
     this.jC=new Int32Array(JN); this.jF=new Int32Array(JN);
@@ -1210,7 +1218,6 @@ class Engine {
     this.jcF=new Float64Array(JN); this.jcC=new Float64Array(JN);
     this.jcT=new Int32Array(JN); this.jFl=new Int32Array(JN);
     this.fov=Math.PI/3; this.T=Math.tan(this.fov/2);
-    this.invH2=1/(RES_H*2);
     // pre-rendered corner darkening, composited in one cheap drawImage per frame
     this.vig=document.createElement("canvas"); this.vig.width=RES_W; this.vig.height=RES_H;
     (()=>{ const g=this.vig.getContext("2d");
@@ -1218,13 +1225,51 @@ class Engine {
       gr.addColorStop(0,"rgba(0,0,0,0)"); gr.addColorStop(0.62,"rgba(0,0,0,.16)");
       gr.addColorStop(1,"rgba(0,0,0,.62)");
       g.fillStyle=gr; g.fillRect(0,0,RES_W,RES_H); })();
-    this.cam={ x:0,y:0,z:0, angle:0, pitch:0, roll:0 };
+    this.cam={ x:0,y:0,z:0, angle:0, ch:1, sh:0, roll:0 };   // ch,sh = cos,sin of pitch
     this.thirdPerson=false;
-    this.tpDist=5.8; this.tpShoulder=0.0; this.tpHeight=1.15; this.tpDown=11;
+    this.tpDist=5.8; this.tpShoulder=0.0; this.tpHeight=1.15; this.tpDown=0.05;
     this.meshes=meshes; this.sprites=sprites;
     this.camInside=false; this.shake=0; this.time=0; this.flash=0;
   }
-  get horizon(){ return this.BH/2 + this.cam.pitch; }
+  // ---- the vertical projection ---------------------------------------------
+  //
+  // A band is a run of rows whose rays all point the same way horizontally. Inside
+  // one, (cb, sb) is the pitch the band sees and rows are LOCAL — the band marching
+  // backward numbers its rows from the bottom up, which is what keeps "farther away
+  // means closer to the middle" true and leaves the span logic alone. The whole
+  // screen is band A = (ch, sh) plus band B = (-ch, sh); either can be empty.
+  //
+  //   local row  <- tangent t:   r = BH/2 - H*(t*cb - sb)/(cb + t*sb)
+  //   tangent    <- local row:   t = (k*cb + sb)/(cb - k*sb),  k = (BH/2 - r)/H
+  //
+  // cb + t*sb <= 0 means the point is behind the view plane. It leaves through
+  // whichever edge that band's tangent range escapes through, so the map stays
+  // monotone over the whole extended range and the march's floorLimit/ceilLimit
+  // bookkeeping needs no special case.
+  rowF(t){                       // raster row, for the band the screen centre is in
+    const c=this.cam, HB=this.BH*0.5, H=this.H;
+    const mir=c.ch<0, cb=mir?-c.ch:c.ch, sb=c.sh;
+    const dd=cb+t*sb;
+    const v = dd<=1e-9 ? (sb>0?1e7:-1e7) : HB-H*(t*cb-sb)/dd;
+    return mir ? this.BH-v : v;
+  }
+  vpF(t){ const c=this.cam; return (c.ch<0?-c.ch:c.ch)+t*c.sh; }   // >0 = in front
+  // Bake one band's row table: TAN[r] is the tangent seen at local row r, SKYI[r]
+  // the sky elevation. Both were per-pixel divides and an atan before.
+  buildBand(cb, sb, TAN, SKYI){
+    const HB=this.BH*0.5, H=this.H, n=this.BH+1;
+    for(let r=0;r<=n;r++){
+      const k=(HB-r)/H;
+      const t=(k*cb+sb)/(cb-k*sb);
+      TAN[r]=t;
+      // elevation as a 12-bit index. The panorama wants SKY_EL=256 of them (>>4)
+      // but the star hash wants finer-than-a-pixel steps, the same way azimuth is
+      // finer than a column — otherwise the stars are glued to the raster and slide
+      // with the view instead of staying put in the sky.
+      const e=(0.5-Math.atan(t)*0.3183098861837907)*4096;   // 1/PI
+      SKYI[r]= e<=0?0 : e>=4095?4095 : e|0;
+    }
+  }
 
   // Size the raster to the bounding box of the DISPLAY rect rotated by -roll, and
   // work out, per column, which rows of it actually land on screen. Painting only
@@ -1258,7 +1303,7 @@ class Engine {
     const jx=sh?rnd(-sh,sh):0, jy=sh?rnd(-sh,sh):0, jz=sh?rnd(-sh,sh):0;
     if(!this.thirdPerson){
       cam.x=s.x+jx; cam.y=s.y+jy; cam.z=s.z+EYE_OFF+jz;
-      cam.angle=s.angle; cam.pitch=s.pitch; cam.roll=s.roll;
+      cam.angle=s.angle; cam.ch=s.ch; cam.sh=s.sh; cam.roll=s.roll;
     } else {
       // chase along the true body axes, so the camera loops with the rig
       const f=s.fwd, u=s.up;
@@ -1271,7 +1316,10 @@ class Engine {
       cam.x=clamp(s.x-f[0]*back+u[0]*this.tpHeight+jx, 0.4, GW-0.4);
       cam.y=clamp(s.y-f[1]*back+u[1]*this.tpHeight+jy, 0.4, GH-0.4);
       cam.z=s.z-f[2]*back+u[2]*this.tpHeight+jz;
-      cam.angle=s.angle; cam.pitch=s.pitch*0.62-this.tpDown; cam.roll=s.roll;
+      // ease the chase pitch in ANGLE space, and keep it on the same branch as the
+      // rig so the chase view goes over the top with it rather than snapping
+      const pa=Math.atan2(s.sh,s.ch)*0.62-this.tpDown;
+      cam.angle=s.angle; cam.ch=Math.cos(pa); cam.sh=Math.sin(pa); cam.roll=s.roll;
     }
     // "am I inside the rock?" — the ray march may only reveal tunnels when it is
     const fd=s.fwd;
@@ -1330,17 +1378,6 @@ class Engine {
       ctx.fillRect(cx-1,cy-12,2,4); ctx.fillRect(cx-1,cy+8,2,4);
     }
     ctx.globalAlpha=0.55; ctx.fillRect(cx-1,cy-1,2,2);
-    // Pitch-limit carets. The horizon shear stops following the nose past the knee,
-    // and with a locked reticle there is otherwise nothing to say so — which is how
-    // you end up pushing the nose straight through the vertical by accident.
-    const over=(Math.abs(SHIP.slope)-PITCH_KNEE)/(PITCH_CAP-PITCH_KNEE);
-    if(over>0){
-      const k=Math.min(1,over), d=SHIP.slope>0?-1:1, ey=(d<0?11:H-11);
-      ctx.globalAlpha=0.25+0.5*k; ctx.strokeStyle=col; ctx.lineWidth=1;
-      for(let i=0;i<2;i++){ const o=i*4*d;
-        ctx.beginPath();
-        ctx.moveTo(cx-7, ey+o); ctx.lineTo(cx, ey-4*d+o); ctx.lineTo(cx+7, ey+o); ctx.stroke(); }
-    }
     // drill/laser progress arc on the aimed cell
     if(SHIP.aimProgress>0){
       ctx.globalAlpha=0.95; ctx.beginPath();
@@ -1377,21 +1414,62 @@ class Engine {
   // reading of the cell (its top surface is ground / its underside is a
   // ceiling). Two jobs cover the normal "rock against stars" view; the budget
   // caps runaway splits, and an undeferred span falls back to sky.
+  //
+  // Steep pitch splits each column in TWO bands. The horizontal component of the ray
+  // at row y is ch - k*sh (k = the row's offset from centre in screen heights); where
+  // that changes sign the rays turn round and look BACKWARD over the pole, which is
+  // simply true — at 70° down the bottom of the screen really is behind you. Band A
+  // marches along the bearing, band B against it, numbering its rows from the bottom
+  // (r = BH - y) so the "farther away means nearer the middle" ordering the span
+  // logic depends on still holds — which is why it is the SAME code with the pixel
+  // stride flipped. Below ~63° of pitch the split is off screen and there is only one
+  // band, at no extra cost.
   renderColumns(){
-    const p=this.cam, RW=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ;
-    const BW=this.BW, BH=this.BH, S=this.BMAX, cLo=this.colLo, cHi=this.colHi;
-    const cosA=Math.cos(p.angle), sinA=Math.sin(p.angle), T=this.T;
+    const p=this.cam, BW=this.BW, BH=this.BH, S=this.BMAX, cLo=this.colLo, cHi=this.colHi;
+    const ch=p.ch, sh=p.sh, cosA=Math.cos(p.angle), sinA=Math.sin(p.angle);
+    let split=-1;
+    if(sh> 1e-9) split=Math.floor(BH*0.5-this.H*ch/sh)+1;   // band A is BELOW it
+    if(sh<-1e-9) split=Math.ceil (BH*0.5-this.H*ch/sh);     // band A is ABOVE it
+    const two = split>0 && split<BH;
+    // with no split the whole raster is one band — A normally, B once the nose is
+    // past the vertical and the view is looking back over its own shoulder
+    if(two||ch>=0) this.buildBand( ch, sh, this.TANF, this.SKYF);
+    if(two||ch< 0) this.buildBand(-ch, sh, this.TANB, this.SKYB);
+    for(let x=0;x<BW;x++){
+      const yLo=cLo[x], yHi=cHi[x];
+      if(yHi<=yLo) continue;                       // this column misses the display
+      let aLo=0, aHi=0, bLo=0, bHi=0;
+      if(two){
+        if(sh<0){ aLo=yLo; aHi=Math.min(yHi,split); bLo=Math.max(yLo,split); bHi=yHi; }
+        else    { aLo=Math.max(yLo,split); aHi=yHi; bLo=yLo; bHi=Math.min(yHi,split); }
+      } else if(ch>=0){ aLo=yLo; aHi=yHi; }
+      else            { bLo=yLo; bHi=yHi; }
+      if(aHi>aLo) this.marchBand(x, aLo, aHi, cosA, sinA, ch, sh, this.TANF, this.SKYF, x, S);
+      // mirrored rows land at (BH-r)*S+x, i.e. base + r*stride with stride = -S
+      if(bHi>bLo) this.marchBand(x, BH-bHi+1, BH-bLo+1, -cosA, -sinA, -ch, sh, this.TANB, this.SKYB, BH*S+x, -S);
+    }
+  }
+
+  // One band of one column. Rows are LOCAL to the band: band A uses raster rows
+  // directly (base = x, stride = S), band B mirrored ones (base = BH*S + x,
+  // stride = -S). Everything else is the original march.
+  marchBand(x, rLo, rHi, cosA, sinA, cb, sb, TAN, SKYI, base, stride){
+    const p=this.cam, RW=this.W, H=this.H, eyeZ=this.eyeZ;
+    const BW=this.BW, T=this.T;
     const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.px, cd=this.cdepth;
-    const clampRow=v=> v<0?0 : v>BH?BH : (v|0);
+    const HB=this.BH*0.5;
+    // row from tangent, clamped into this band. Past the view plane the point is
+    // behind the camera, and it leaves through the edge this band's t runs off.
+    const rowOf=t=>{ const d=cb+t*sb;
+      if(d<=1e-9) return sb<0?rLo:rHi;
+      const v=HB-H*(t*cb-sb)/d; return v<rLo?rLo : v>rHi?rHi : (v|0); };
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
     const camIn=this.camInside;
     const jC=this.jC, jF=this.jF, jMX=this.jMX, jMY=this.jMY, jSX=this.jSX, jSY=this.jSY,
           jPD=this.jPD, jcF=this.jcF, jcC=this.jcC, jcT=this.jcT, jFl=this.jFl;
     const MAXJOB=jC.length;
 
-    for(let x=0;x<BW;x++){
-      const yLo=cLo[x], yHi=cHi[x];
-      if(yHi<=yLo) continue;                       // this column misses the display
+    {
       const camX=(2*(x+0.5)-BW)/RW, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
       const ddx=Math.abs(1/rdx), ddy=Math.abs(1/rdy);
       const mx0=p.x|0, my0=p.y|0;
@@ -1417,7 +1495,7 @@ class Engine {
       if(iC>=SKY) iIn=false;
 
       let nj=1;
-      jC[0]=yLo; jF[0]=yHi; jMX[0]=mx0; jMY[0]=my0; jSX[0]=sdx0; jSY[0]=sdy0; jPD[0]=0;
+      jC[0]=rLo; jF[0]=rHi; jMX[0]=mx0; jMY[0]=my0; jSX[0]=sdx0; jSY[0]=sdy0; jPD[0]=0;
       jcF[0]=iF; jcC[0]=iC; jcT[0]=iFT; jFl[0]=(iCave?1:0)|(iIn?2:0);   // span mode 0 = camera-relative
 
       for(let job=0; job<nj; job++){
@@ -1457,52 +1535,57 @@ class Engine {
 
           // --- floor of the current segment ---
           if(curF>NOFLOOR && curF<eyeZ){
-            const yFar=clampRow(hor + (eyeZ-curF)*H/dist);
+            const dz=curF-eyeZ, yFar=rowOf(dz/dist);
             const ftex=flr[curFT];
             for(let y=floorLimit-1; y>=yFar; y--){
-              const rd=(eyeZ-curF)*H/(y-hor);
+              const rd=dz/TAN[y];
               const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
               let c=this.tap(ftex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1));
               if(curCave) c=this.shade(c,0.72);
               else { const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
-              pxA[y*S+x]=this.fog(c, rd*fk); cd[y*S+x]=rd;
+              const i=base+y*stride;
+              pxA[i]=this.fog(c, rd*fk); cd[i]=rd;
             }
             if(yFar<floorLimit) floorLimit=yFar;
           }
           // --- roof of the current segment: a tunnel ceiling, or a rock's underside ---
           if(curC<SKY && curC>eyeZ){
-            const yFar=clampRow(hor - (curC-eyeZ)*H/dist);
-            const yNear=clampRow(hor - (curC-eyeZ)*H/prevDist);
+            const dz=curC-eyeZ;
+            const yFar=rowOf(dz/dist);
+            const yNear=rowOf(dz/(prevDist>1e-6?prevDist:1e-6));
             const bot=Math.min(yFar,floorLimit);
             if(yNear>ceilLimit){
               const gapBot=Math.min(yNear,floorLimit);
-              for(let y=ceilLimit;y<gapBot;y++){ pxA[y*S+x]= curCave ? FOGPX : this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
+              for(let y=ceilLimit;y<gapBot;y++){ const i=base+y*stride;
+                pxA[i]= curCave ? FOGPX : this.skyPix(rayAf,SKYI[y]); cd[i]=1e9; }
               if(gapBot>ceilLimit) ceilLimit=gapBot;
             }
             const ctex=curCave?ceilT:flr[curFT], cshd=curCave?0.85:0.56;   // undersides get no sun
             for(let y=ceilLimit; y<bot; y++){
-              const rd=(curC-eyeZ)*H/(hor-y);
+              const rd=dz/TAN[y];
               const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
-              pxA[y*S+x]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
-              cd[y*S+x]=rd;
+              const i=base+y*stride;
+              pxA[i]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
+              cd[i]=rd;
             }
             if(bot>ceilLimit) ceilLimit=bot;
           }
           // --- the side of a floating rock: rock band, open space above and below ---
           if(hasFace){
-            const yTop=clampRow(hor - (fTop-eyeZ)*H/dist);
-            const yBot=clampRow(hor - (fBot-eyeZ)*H/dist);
+            const yTop=rowOf((fTop-eyeZ)/dist);
+            const yBot=rowOf((fBot-eyeZ)/dist);
             const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
             if(b>a){
               let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
               const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
               const shd=0.60+0.40*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
-              const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H;
+              const texX=(wc*TEX)|0, wtex=wallT[rWT];
               for(let y=a;y<b;y++){
-                const z=eyeZ+(hor-y)*invH;
+                const z=eyeZ+dist*TAN[y];
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
-                pxA[y*S+x]=this.fog(c,dist); cd[y*S+x]=dist;
+                const i=base+y*stride;
+                pxA[i]=this.fog(c,dist); cd[i]=dist;
               }
             }
             // keep the span on this job's side of the slab; defer the other one
@@ -1511,20 +1594,22 @@ class Engine {
               if(a>ceilLimit && nj<MAXJOB){
                 jC[nj]=ceilLimit; jF[nj]=a; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
                 jPD[nj]=dist; jcF[nj]=fTop; jcC[nj]=SKY; jcT[nj]=rFT; jFl[nj]=(1<<2); nj++;
-              } else for(let y=ceilLimit;y<a;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
+              } else for(let y=ceilLimit;y<a;y++){ const i=base+y*stride;
+                pxA[i]=this.skyPix(rayAf,SKYI[y]); cd[i]=1e9; }
               if(b>ceilLimit) ceilLimit=b;
             } else {
               if(floorLimit>b && nj<MAXJOB){
                 jC[nj]=b; jF[nj]=floorLimit; jMX[nj]=mapX; jMY[nj]=mapY; jSX[nj]=sdx; jSY[nj]=sdy;
                 jPD[nj]=dist; jcF[nj]=NOFLOOR; jcC[nj]=fBot; jcT[nj]=rFT; jFl[nj]=(2<<2); nj++;
-              } else for(let y=b;y<floorLimit;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; }
+              } else for(let y=b;y<floorLimit;y++){ const i=base+y*stride;
+                pxA[i]=this.skyPix(rayAf,SKYI[y]); cd[i]=1e9; }
               if(a<floorLimit) floorLimit=a;
             }
           }
           // --- ordinary riser: the ground steps up within one rock mass ---
           else if(rF>NOFLOOR && curF>NOFLOOR && rF>curF){
-            const yTop=clampRow(hor - (rF-eyeZ)*H/dist);
-            const yBot=clampRow(hor + (eyeZ-curF)*H/dist);
+            const yTop=rowOf((rF-eyeZ)/dist);
+            const yBot=rowOf((curF-eyeZ)/dist);
             const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
             if(b>a){
               let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
@@ -1532,28 +1617,30 @@ class Engine {
               const nx=(side===0)?-stx:0, ny=(side===0)?0:-sty;
               const shd=curCave ? ((side===1)?0.72:0.94)
                                 : 0.60+0.40*Math.max(0, nx*LIGHT[0]+ny*LIGHT[1]);
-              const texX=(wc*TEX)|0, wtex=wallT[rWT], invH=dist/H, fd=dist*fk;
+              const texX=(wc*TEX)|0, wtex=wallT[rWT], fd=dist*fk;
               for(let y=a;y<b;y++){
-                const z=eyeZ+(hor-y)*invH;
+                const z=eyeZ+dist*TAN[y];
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
-                pxA[y*S+x]=this.fog(c,fd); cd[y*S+x]=dist;
+                const i=base+y*stride;
+                pxA[i]=this.fog(c,fd); cd[i]=dist;
               }
               if(a<floorLimit) floorLimit=a;
             }
           }
           // --- soffit where a roof or an underside steps DOWN ---
           if(curC<SKY && rC<curC){
-            const yTop=clampRow(hor - (curC-eyeZ)*H/dist);
-            const yBot=clampRow(hor - (rC-eyeZ)*H/dist);
+            const yTop=rowOf((curC-eyeZ)/dist);
+            const yBot=rowOf((rC-eyeZ)/dist);
             const a=Math.max(yTop,ceilLimit), b=Math.min(yBot,floorLimit);
             if(b>a){
               let wc=(side===0)?(p.y+dist*rdy):(p.x+dist*rdx); wc-=Math.floor(wc);
-              const texX=(wc*TEX)|0, invH=dist/H, fd=dist*fk;
+              const texX=(wc*TEX)|0, fd=dist*fk;
               for(let y=a;y<b;y++){
-                const z=eyeZ+(hor-y)*invH;
-                pxA[y*S+x]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
-                cd[y*S+x]=dist;
+                const z=eyeZ+dist*TAN[y];
+                const i=base+y*stride;
+                pxA[i]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
+                cd[i]=dist;
               }
               if(b>ceilLimit) ceilLimit=b;
             }
@@ -1565,21 +1652,22 @@ class Engine {
         }
         if(floorLimit>ceilLimit){
           // inside the rock the unpainted remainder is unlit stone; outside it is space
-          if(curCave){ for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*S+x]=FOGPX; cd[y*S+x]=1e9; } }
-          else { for(let y=ceilLimit;y<floorLimit;y++){ pxA[y*S+x]=this.skyPix(rayAf,y,hor); cd[y*S+x]=1e9; } }
+          if(curCave){ for(let y=ceilLimit;y<floorLimit;y++){ const i=base+y*stride; pxA[i]=FOGPX; cd[i]=1e9; } }
+          else { for(let y=ceilLimit;y<floorLimit;y++){ const i=base+y*stride;
+            pxA[i]=this.skyPix(rayAf,SKYI[y]); cd[i]=1e9; } }
         }
       }
     }
   }
 
-  // deep-space backdrop: baked nebula/sun panorama + two live star layers
-  skyPix(af,y,hor){
-    const t=(y-hor+this.H)*this.invH2;
-    const ti = t<=0?0 : t>=1?SKY_EL-1 : (t*(SKY_EL-1))|0;
+  // deep-space backdrop: baked nebula/sun panorama + two live star layers.
+  // The elevation index comes in from the band's row table, so this stays a lookup
+  // even though the vertical mapping is now a true perspective.
+  skyPix(af,el){
     const ai = (af*SKY_AZ)|0;
-    const base = SKYPAN[(ai<0?0:ai>=SKY_AZ?SKY_AZ-1:ai)*SKY_EL+ti];
+    const base = SKYPAN[(ai<0?0:ai>=SKY_AZ?SKY_AZ-1:ai)*SKY_EL+(el>>4)];
     const si = (af*3600)|0;
-    const h  = ((si*73856093) ^ (y*19349663))>>>0;
+    const h  = ((si*73856093) ^ (el*19349663))>>>0;
     const hm = h%911;
     if(hm<3){ const s=180+(h%76);                                  // bright stars
       return 0xFF000000|((s|0)<<16)|((s*0.96|0)<<8)|(s*0.92|0); }
@@ -1593,9 +1681,11 @@ class Engine {
 
   // ---- billboard sprites ---------------------------------------------------
   renderSprites(){
-    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
+    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, T=this.T;
     const BW=this.BW, BH=this.BH, S=this.BMAX;
-    const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle), pxX=-Math.sin(p.angle)*T, pxY=Math.cos(p.angle)*T;
+    // march along the bearing, or against it once the nose is past the vertical
+    const sg=p.ch<0?-1:1;
+    const dirX=sg*Math.cos(p.angle),dirY=sg*Math.sin(p.angle), pxX=-dirY*T, pxY=dirX*T;
     const invDet=1/(pxX*dirY-dirX*pxY);
     this.sprites.sort((a,b)=>((p.x-b.x)**2+(p.y-b.y)**2)-((p.x-a.x)**2+(p.y-a.y)**2));
     const cd=this.cdepth;
@@ -1604,14 +1694,20 @@ class Engine {
       const tX=invDet*(dirY*dx-dirX*dy), tY=invDet*(-pxY*dx+pxX*dy);
       if(tY<=0.2||tY>70) continue;
       const sx=(BW/2 + (tX/tY)*(W/2))|0;
-      const botY=hor+(eyeZ-(s.z-s.h/2))*H/tY, topY=hor+(eyeZ-(s.z+s.h/2))*H/tY;
-      const size=botY-topY; if(size<1) continue;
-      const half=size/2, left=sx-half, invS=TEX/size;
+      // in the mirrored band the world is drawn upside down, so the billboard's
+      // world-top can land BELOW its world-bottom; keep raster order and flip V
+      const yA=this.rowF((s.z-s.h/2-eyeZ)/tY), yB=this.rowF((s.z+s.h/2-eyeZ)/tY);
+      const inv=yA<yB, topY=inv?yA:yB, botY=inv?yB:yA;
+      const size=botY-topY; if(size<1||size>BH*8) continue;
+      // width stays the unpitched angular size — the perspective stretches the
+      // billboard vertically near the pole, and matching that sideways would smear it
+      const wide=s.h*H/tY, half=wide/2, left=sx-half, invS=TEX/wide, invSy=TEX/size;
       const x0=Math.max(0,left|0), x1=Math.min(BW,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(BH,botY|0);
       const alpha=s.a===undefined?1:s.a;
       for(let stripe=x0;stripe<x1;stripe++){
         const texX=((stripe-left)*invS)|0; if(texX<0||texX>=TEX) continue;
-        for(let y=y0;y<y1;y++){ const texY=((y-topY)*invS)|0; if(texY<0||texY>=TEX) continue;
+        for(let y=y0;y<y1;y++){ let texY=((y-topY)*invSy)|0; if(texY<0||texY>=TEX) continue;
+          if(inv) texY=TEX-1-texY;
           if(tY>=cd[y*S+stripe]+0.15) continue;
           const c=this.tap(s.tex,texX,texY); const ca=(c>>>24);
           if(ca<12) continue;
@@ -1633,9 +1729,9 @@ class Engine {
     // sub-rect of a diagonal-sized buffer, so a blanket fill clears 2.3x too much.
     { const S=this.BMAX, bw=this.BW, md=this.mdepth;
       for(let y=0;y<this.BH;y++) md.fill(1e30, y*S, y*S+bw); }
-    const p=this.cam, W=this.W, H=this.H, hor=this.horizon, eyeZ=this.eyeZ, T=this.T;
-    const BW=this.BW;
-    const dirX=Math.cos(p.angle),dirY=Math.sin(p.angle);
+    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, T=this.T;
+    const BW=this.BW, sg=p.ch<0?-1:1;
+    const dirX=sg*Math.cos(p.angle),dirY=sg*Math.sin(p.angle);
     const LX=0.42,LY=-0.30,LZ=0.86, LL=Math.hypot(LX,LY,LZ);
     const tris=[];
     for(const m of this.meshes){
@@ -1656,11 +1752,15 @@ class Engine {
         const wy=m.pos[1]+R[3]*lx+R[4]*ly+R[5]*lz;
         const wz=m.pos[2]+R[6]*lx+R[7]*ly+R[8]*lz;
         const dx=wx-p.x, dy=wy-p.y, depth=dx*dirX+dy*dirY, right=-dx*dirY+dy*dirX;
-        return { wx,wy,wz, depth, sx:BW/2 + right/(T*depth)*(W/2), sy:hor-(wz-eyeZ)/depth*H };
+        const t=(wz-eyeZ)/depth;
+        // near plane in BOTH senses: in front of the camera horizontally, and in
+        // front of the pitched view plane. Past the latter the row runs to infinity.
+        return { wx,wy,wz, depth, vp:this.vpF(t),
+                 sx:BW/2 + right/(T*depth)*(W/2), sy:this.rowF(t) };
       });
       for(const fc of m.faces){
         let clipped=false;
-        for(const ii of fc.i){ if(V[ii].depth<=0.25){ clipped=true; break; } }
+        for(const ii of fc.i){ if(V[ii].depth<=0.25||V[ii].vp<=0.06){ clipped=true; break; } }
         if(clipped) continue;
         const a=V[fc.i[0]],b=V[fc.i[1]],c=V[fc.i[2]];
         const nx=(b.wy-a.wy)*(c.wz-a.wz)-(b.wz-a.wz)*(c.wy-a.wy);
@@ -1766,7 +1866,8 @@ const SHIP={
   x:STATION.x+5, y:STATION.y+7, z:STATION.z-1.0,
   vx:0, vy:0, vz:0,
   fwd:[0,1,0], up:[0,0,1],          // the real orientation
-  angle:Math.PI*0.5, pitch:0, roll:0, slope:0,   // derived each frame for the renderer
+  // derived each frame: angle+ch+sh+roll drive the renderer, bank the instruments
+  angle:Math.PI*0.5, ch:1, sh:0, roll:0, bank:0,
   tool:0, hull:100, fuel:100, energy:100, heat:0, bombs:4,
   credits:0, cargo:{}, cargoN:0, docked:false, dead:false,
   lv:{drill:1,laser:1,cargo:1,hull:1,engine:1,ord:1},
@@ -1865,16 +1966,13 @@ function breakDrift(i){
 }
 
 // ---- aim ray ---------------------------------------------------------------
-// The tools fire along the SIGHT LINE — the ray through the middle of the screen —
-// not along the nose. Past the shear knee those diverge, and if the tools followed
-// the nose the crosshair would have to slide off centre to stay honest. Locking the
-// crosshair and moving the aim to meet it is the right way round: the reticle never
-// detaches, and you always hit what is under it.
-function aimDir(){ return SHIP.viewDir; }
+// The tools fire along the nose, which is also the ray through the middle of the
+// screen: the renderer follows the nose exactly now, at every attitude, so a
+// crosshair nailed to the centre of the display is honest everywhere.
+function aimDir(){ return SHIP.fwd; }
 
 // Re-orthonormalise the body frame and project it into what the renderer speaks:
-// a yaw, a saturating pitch shear, and a roll (which is an exact image rotation,
-// so the world really does come over the top of a loop).
+// a bearing, a pitch as (cos, sin), and a roll (which is an exact image rotation).
 function syncAttitude(){
   const s=SHIP;
   s.fwd=vnorm(s.fwd);
@@ -1884,52 +1982,45 @@ function syncAttitude(){
   if(!isFinite(u[0])||!isFinite(u[1])||!isFinite(u[2])) u=[0,0,1];
   s.up=u;
   s.side = vcross(u,f);                               // body "left"; strafing axis
+  s.viewDir = f;                                      // the view IS the nose
 
+  // Bearing, on the branch that keeps it CONTINUOUS. atan2 alone jumps 180° as the
+  // nose crosses the vertical; the pitch would then reflect off ±90° instead of
+  // carrying on round, and because a column of the raster is a fixed azimuth the
+  // picture would come back mirrored. Taking the other branch instead — bearing kept,
+  // pitch allowed past 90° — is the same attitude drawn without the flip.
   const hxy=Math.hypot(f[0],f[1]);
-  // Hold the bearing inside a narrow cone about the vertical. atan2 of a vanishing
-  // horizontal component swings 180° for a hair of off-plane error, and that swing
-  // is what spun the picture as the nose came up on 90°.
-  if(hxy>0.06) s.angle=Math.atan2(f[1],f[0]);
-  s.slope = hxy>1e-6 ? f[2]/hxy : (f[2]>0?1e6:-1e6);
+  if(hxy>1e-9){
+    let a=Math.atan2(f[1],f[0]);
+    if(Math.cos(a-s.angle)<0) a+=Math.PI;             // stay on the near branch
+    s.angle=Math.atan2(Math.sin(a),Math.cos(a));      // keep it in (-PI, PI]
+  }
+  const ca=Math.cos(s.angle), sa=Math.sin(s.angle);
+  s.ch = f[0]*ca+f[1]*sa;                             // cos(pitch): +-hxy, signed by branch
+  s.sh = f[2];                                        // sin(pitch)
 
-  const vs = pitchShear(s.slope);
-  s.pitch = vs*RES_H;
-  // the sight line: yaw of the nose, but the vertical the renderer can actually show
-  const vn = Math.hypot(1,vs);
-  const vd = [Math.cos(s.angle)/vn, Math.sin(s.angle)/vn, vs/vn];
-  s.viewDir = vd;
-
-  // Bank is measured about the SIGHT LINE, not about the nose. Measuring it about
-  // the nose is a gimbal lock: the level reference there is f × ẑ, which vanishes
-  // as the nose approaches vertical, so the derived roll ran away exactly when you
-  // were trying to look straight down. The sight line's elevation is capped by the
-  // shear, so its reference stays well conditioned, and the body up can never come
-  // within 55° of it.
-  const sv=vnorm(vcross(vd,[0,0,1]));
-  const lvl=vnorm(vcross(sv,vd));
-  const du=vdot(u,vd);
-  const upP=vnorm([u[0]-vd[0]*du, u[1]-vd[1]*du, u[2]-vd[2]*du]);
-  s.roll = ROLL_SIGN*Math.atan2(vdot(vcross(lvl,upP),vd), vdot(lvl,upP));
+  // Bank about the nose, against the level reference that belongs to this branch.
+  // That reference is built from the same bearing the renderer uses, so whatever the
+  // bearing does to the picture, this undoes — through the vertical and past it.
+  const lvl=[-s.sh*ca, -s.sh*sa, s.ch];               // "up" for (bearing, pitch)
+  const r=ROLL_SIGN*Math.atan2(vdot(vcross(lvl,u),f), vdot(lvl,u));
+  if(isFinite(r)) s.roll=r;
+  // The ADI wants the conventional attitude, not the branch: on the far side of a
+  // loop the rig really is inverted even though this branch calls its bank zero.
+  if(hxy>0.03){
+    const ia=Math.atan2(f[1],f[0]), ic=Math.cos(ia), is=Math.sin(ia);
+    const ilv=[-f[2]*ic, -f[2]*is, hxy];
+    const b=ROLL_SIGN*Math.atan2(vdot(vcross(ilv,u),f), vdot(ilv,u));
+    if(isFinite(b)) s.bank=b;
+  }
 }
 
-// Pitch the rig, easing off authority as the nose nears vertical. Without it the
-// nose sails straight through the pole while you are only trying to look down, and
-// on the far side the heading flips and the world turns over. A committed loop still
-// gets through — it just has a detent at the top.
-const PITCH_LIMIT=Math.sin(87*Math.PI/180);   // how close to vertical assist allows
+// Pitch the rig. No authority damping and no limit: the renderer can show the
+// vertical and everything past it, so the nose is free to go all the way round.
 function pitchRig(rad){
   const s=SHIP, side=vnorm(vcross(s.up,s.fwd));
-  let a=rad*(1-0.85*Math.pow(Math.abs(s.fwd[2]),16));
-  // With flight assist on, the nose stops just short of vertical. Otherwise holding
-  // "look down" tips you over the top: the heading flips, the world turns over, and
-  // what you wanted — a steady look down — is impossible to settle on. Assist off
-  // gives the attitude back for loops and aerobatics.
-  if(s.damp){
-    if(a>0 && s.fwd[2]<=-PITCH_LIMIT) a=0;
-    if(a<0 && s.fwd[2]>= PITCH_LIMIT) a=0;
-  }
-  s.fwd=vrot(s.fwd, side, a);
-  s.up =vrot(s.up , side, a);
+  s.fwd=vrot(s.fwd, side, rad);
+  s.up =vrot(s.up , side, rad);
 }
 function aimRay(range){
   const s=SHIP, [dx,dy,dz]=aimDir();
@@ -2202,7 +2293,7 @@ addEventListener("keydown",e=>{
   if(k==="m") showRadar=!showRadar;
   if(k==="v") setView(!engine.thirdPerson);
   if(k==="x"){ SHIP.damp=!SHIP.damp;
-    toast(SHIP.damp?"FLIGHT ASSIST ON — PITCH LIMITED":"FLIGHT ASSIST OFF — FREE ATTITUDE"); }
+    toast(SHIP.damp?"FLIGHT ASSIST ON — DRIFT DAMPED":"FLIGHT ASSIST OFF — FREE DRIFT"); }
   if(k==="t" && nearStation()) dock();
   if(k==="f"&&SHIP.tool===2) throwBomb();
   if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(k)) e.preventDefault();
@@ -2518,7 +2609,8 @@ function drawRadar(){
   rg.strokeStyle="#ffd35a"; rg.fillStyle="#ffd35a"; rg.lineWidth=1;
   rg.beginPath(); rg.arc(p.x*cs,p.y*cs,2,0,7); rg.fill();
   rg.beginPath(); rg.moveTo(p.x*cs,p.y*cs);
-  rg.lineTo((p.x+Math.cos(p.angle)*2.6)*cs,(p.y+Math.sin(p.angle)*2.6)*cs); rg.stroke();
+  // the true ground track, not p.angle — that carries the render branch's sign
+  rg.lineTo((p.x+p.fwd[0]*2.6)*cs,(p.y+p.fwd[1]*2.6)*cs); rg.stroke();
   // altitude pip
   const zt=clamp((34-p.z)/(34-(-22)),0,1);
   document.getElementById("zpip").style.top=(zt*128)+"px";
@@ -2527,14 +2619,15 @@ function drawRadar(){
 }
 
 // ---- attitude ball ---------------------------------------------------------
-// A gyro horizon read from the TRUE body frame, not from the rendered view. The
-// horizon shear saturates past ~40° and gives up entirely at the vertical, so
-// through a loop this ball is the only thing that still tells you which way up
-// you are — and, like a real ADI, it rolls through 180° over the top.
+// A gyro horizon read from the TRUE body frame, in the CONVENTIONAL decomposition —
+// not from the renderer's, which carries the nose past 90° and calls the far side of
+// a loop "bank zero". Out in space with nothing but rock and stars, this ball is
+// often the only thing that tells you which way up you are, and like a real ADI it
+// rolls through 180° over the top and shows ground-over-sky when you are inverted.
 const adi=document.getElementById("adi"), ag=adi.getContext("2d");
 function drawAdi(){
   const W=adi.width, H=adi.height, cx=W/2, cy=H/2, R=W/2-8;
-  const s=SHIP, pitchDeg=Math.atan(s.slope)*57.2958, roll=s.roll||0;
+  const s=SHIP, pitchDeg=Math.asin(clamp(s.fwd[2],-1,1))*57.2958, roll=s.bank||0;
   ag.clearRect(0,0,W,H);
   ag.save();
   ag.beginPath(); ag.arc(cx,cy,R,0,6.2832); ag.clip();
@@ -2579,7 +2672,7 @@ function drawAdi(){
   ag.moveTo(0,-R+3); ag.lineTo(-3.5,-R+9); ag.lineTo(3.5,-R+9); ag.closePath(); ag.fill();
   ag.restore();
   // heading, because a ball with no bearing is only half an instrument
-  const hdg=((s.angle*57.2958)%360+360)%360;
+  const hdg=((Math.atan2(s.fwd[1],s.fwd[0])*57.2958)%360+360)%360;
   ag.fillStyle="rgba(6,10,18,.78)"; ag.fillRect(cx-15,H-11,30,10);
   ag.strokeStyle="rgba(140,190,220,.35)"; ag.lineWidth=1; ag.strokeRect(cx-15.5,H-11.5,31,11);
   ag.fillStyle="#cfe6ff"; ag.font="700 7px ui-monospace,monospace"; ag.textAlign="center";
@@ -2606,7 +2699,7 @@ function drawHud(dt,fps){
   hudT-=dt; if(hudT>0) return; hudT=0.1;
   el.fps.textContent=fps;
   const spd=Math.hypot(s.vx,s.vy,s.vz);
-  const pit=Math.atan(s.slope)*57.3, bank=s.roll*57.3;
+  const pit=Math.asin(clamp(s.fwd[2],-1,1))*57.3, bank=(s.bank||0)*57.3;
   el.pos.textContent=`${s.x.toFixed(0)},${s.y.toFixed(0)},${s.z.toFixed(1)}  ·  ${spd.toFixed(1)} m/s  ·  `+
     `pitch ${pit>=0?"+":""}${pit.toFixed(0)}° bank ${bank.toFixed(0)}°  ·  ${s.damp?"ASSIST":"FREE"}`+
     `${engine.camInside?"  ·  SUBSURFACE":""}`;
@@ -2640,9 +2733,11 @@ function drawHud(dt,fps){
 
 // point the rig somewhere without touching the frame by hand (console / tests)
 function setHeading(yaw, pitch, roll){
-  const cp=Math.cos(pitch||0);
-  SHIP.fwd=[Math.cos(yaw)*cp, Math.sin(yaw)*cp, Math.sin(pitch||0)];
-  SHIP.up=[0,0,1]; syncAttitude();
+  const cp=Math.cos(pitch||0), sp=Math.sin(pitch||0);
+  SHIP.fwd=[Math.cos(yaw)*cp, Math.sin(yaw)*cp, sp];
+  // build "up" from the same rotation rather than orthonormalising [0,0,1] — that
+  // reference is degenerate at exactly vertical, which is where the tests live
+  SHIP.up=[-Math.cos(yaw)*sp, -Math.sin(yaw)*sp, cp]; syncAttitude();
   if(roll){ SHIP.up=vrot(SHIP.up, SHIP.fwd, roll); syncAttitude(); }
 }
 syncAttitude();
