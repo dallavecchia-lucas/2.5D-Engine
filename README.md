@@ -74,10 +74,17 @@ coherent.
 
 The *renderer* pitches by shearing the horizon, which cannot express "looking
 straight up". A shear is not a rotation: the further it is pushed the more the
-world stretches. So the shear tracks the nose exactly up to a knee (~36°) and
-then eases asymptotically onto a cap (~52°) — always moving, never wildly
-warped, and never frozen the way a hard clamp left it. Past the knee the reticle
-slides off centre to where the rig is actually aimed, with an edge marker.
+world stretches. So the shear tracks the nose exactly up to a knee (~40°) and
+then eases asymptotically onto a cap (~55°) — always moving, never wildly
+warped, and never frozen the way a hard clamp left it.
+
+The crosshair is **locked to the middle of the screen** and the tools fire along
+the *sight line* rather than along the nose. Past the knee those diverge, and
+letting the tools follow the nose would force the crosshair to slide off centre
+to stay honest — which is worse: a reticle that detaches mid-loop. This way the
+reticle never moves and you always hit what is under it. The cost is that you
+cannot aim steeper than the cap, which is fine, because past the cap the target
+is off screen anyway.
 
 Roll is exact — an image-plane rotation *is* camera roll — so the world genuinely
 turns over at the top of a loop even though the pitch is an approximation.
@@ -122,6 +129,15 @@ Every pad control writes into the same key map the keyboard uses, so the
 simulation has exactly one input path — the deck is a virtual keyboard bolted to
 the case. Desktop is untouched: the case containers are `display:contents` and
 every piece of chrome is `display:none`, so `#frame` stays exactly where it was.
+
+### The attitude ball
+
+Because the horizon shear saturates, the view stops being a reliable orientation
+cue exactly when you need one — inverted, over the top of a loop. So the HUD
+carries a gyro horizon under the radar, read from the **true body frame** rather
+than from the rendered view: pitch ladder, bank scale, a fixed rig symbol and a
+heading readout. Like a real ADI it rolls through 180° over the top of a loop and
+shows ground-over-sky when you are inverted.
 
 ## Tools
 

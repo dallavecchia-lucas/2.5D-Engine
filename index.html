@@ -26,7 +26,12 @@
       border-radius:5px; padding:6px 8px; }
   #topL{ position:absolute; left:10px; top:9px; color:#8fb4cc; text-shadow:0 1px 2px #000; }
   #topL b{ color:var(--sig); letter-spacing:.18em; }
-  #radarBox{ position:absolute; right:10px; top:9px; display:flex; gap:6px; align-items:flex-start; }
+  #radarBox{ position:absolute; right:10px; top:9px; display:flex; flex-direction:column;
+      align-items:flex-end; gap:7px; }
+  #radarBox .rrow{ display:flex; gap:6px; align-items:flex-start; }
+  /* attitude ball — the one orientation reference that stays true when the
+     horizon shear saturates, which is exactly when you need it most */
+  #adi{ width:84px; height:84px; opacity:.94; filter:drop-shadow(0 2px 5px rgba(0,0,0,.6)); }
   #radar{ image-rendering:pixelated; border:1px solid rgba(140,190,220,.25); border-radius:4px;
       background:#04070c; width:132px; height:132px; opacity:.92; }
   #zbar{ width:12px; height:132px; border:1px solid rgba(140,190,220,.25); border-radius:4px;
@@ -131,7 +136,8 @@
      narrow screen, and the selected tool is the only one worth showing */
   .mobile .chip:not(.on){ display:none; }
   .mobile #topL{ font-size:7.5px; left:6px; top:5px; }
-  .mobile #radarBox{ right:5px; top:5px; gap:3px; }
+  .mobile #radarBox{ right:5px; top:5px; gap:4px; }
+  .mobile #adi{ width:56px; height:56px; }
   .mobile #vitals{ left:5px; bottom:5px; } .mobile #cargoBox{ right:5px; bottom:5px; }
   .mobile .bar i{ font-size:6px; } .mobile .bar u{ height:4px; }
   .mobile #manifest div{ font-size:7.5px; } .mobile #cred{ font-size:8px; }
@@ -347,8 +353,11 @@
   <div id="hud">
     <div id="topL"><b>OREBELT</b> · <span id="fps">0</span> fps<br><span id="pos"></span></div>
     <div id="radarBox">
-      <canvas id="radar" width="132" height="132"></canvas>
-      <div id="zbar"><div id="zpip" style="top:60px"></div><span id="zlab" style="top:56px"></span></div>
+      <div class="rrow">
+        <canvas id="radar" width="132" height="132"></canvas>
+        <div id="zbar"><div id="zpip" style="top:60px"></div><span id="zlab" style="top:56px"></span></div>
+      </div>
+      <canvas id="adi" width="84" height="84" title="Attitude — pitch, bank, heading"></canvas>
     </div>
     <div id="banner"></div>
     <div id="target"></div>
@@ -513,8 +522,8 @@ const RES_W=400, RES_H=225;
 // stretches, and a hard clamp also made the view FREEZE while the nose kept going.
 // So the shear tracks the nose exactly up to PITCH_KNEE and then eases onto
 // PITCH_CAP asymptotically — always moving, never wildly warped.
-const PITCH_KNEE = 0.72;     // slope (≈36°) below which the shear is exact
-const PITCH_CAP  = 1.30;     // slope (≈52°) the shear approaches but never exceeds
+const PITCH_KNEE = 0.85;     // slope (≈40°) below which the shear is exact
+const PITCH_CAP  = 1.45;     // slope (≈55°) the shear approaches but never exceeds
 function pitchShear(slope){
   const a=Math.abs(slope);
   if(a<=PITCH_KNEE) return slope;
@@ -1304,11 +1313,7 @@ class Engine {
 
   // ---- reticle / cockpit furniture, drawn straight on the display canvas ---
   overlay(){
-    const ctx=this.ctx, W=this.W, H=this.H, cx=W/2;
-    // Once the pitch shear saturates the nose no longer points at screen centre,
-    // so the reticle slides to where the rig is actually aimed.
-    const off=(pitchShear(SHIP.slope)-SHIP.slope)*H;
-    const cyRaw=H/2+off, cy=clamp(cyRaw, 14, H-30);
+    const ctx=this.ctx, W=this.W, H=this.H, cx=W/2, cy=H/2;
     const t=TOOLS[SHIP.tool], col=`rgb(${t.col[0]},${t.col[1]},${t.col[2]})`;
     ctx.save(); ctx.globalAlpha=0.9; ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
     if(SHIP.tool===0){                                   // drill: bracket corners
@@ -1323,11 +1328,6 @@ class Engine {
       ctx.fillRect(cx-1,cy-12,2,4); ctx.fillRect(cx-1,cy+8,2,4);
     }
     ctx.globalAlpha=0.55; ctx.fillRect(cx-1,cy-1,2,2);
-    if(cyRaw!==cy){                                   // aim is off the top/bottom edge
-      ctx.globalAlpha=0.9; ctx.beginPath();
-      const d=cyRaw<cy?-1:1;
-      ctx.moveTo(cx-4,cy+d*7); ctx.lineTo(cx+4,cy+d*7); ctx.lineTo(cx,cy+d*12); ctx.closePath(); ctx.fill();
-    }
     // drill/laser progress arc on the aimed cell
     if(SHIP.aimProgress>0){
       ctx.globalAlpha=0.95; ctx.beginPath();
@@ -1852,7 +1852,12 @@ function breakDrift(i){
 }
 
 // ---- aim ray ---------------------------------------------------------------
-function aimDir(){ return SHIP.fwd; }
+// The tools fire along the SIGHT LINE — the ray through the middle of the screen —
+// not along the nose. Past the shear knee those diverge, and if the tools followed
+// the nose the crosshair would have to slide off centre to stay honest. Locking the
+// crosshair and moving the aim to meet it is the right way round: the reticle never
+// detaches, and you always hit what is under it.
+function aimDir(){ return SHIP.viewDir; }
 
 // Re-orthonormalise the body frame and project it into what the renderer speaks:
 // a yaw, a saturating pitch shear, and a roll (which is an exact image rotation,
@@ -1868,7 +1873,11 @@ function syncAttitude(){
   const hxy=Math.hypot(f[0],f[1]);
   if(hxy>1e-5) s.angle=Math.atan2(f[1],f[0]);        // straight up/down leaves yaw as it was
   s.slope = hxy>1e-5 ? f[2]/hxy : (f[2]>0?99:-99);
-  s.pitch = pitchShear(s.slope)*RES_H;
+  const vs = pitchShear(s.slope);
+  s.pitch = vs*RES_H;
+  // the sight line: yaw of the nose, but the vertical the renderer can actually show
+  const vn = Math.hypot(1,vs);
+  s.viewDir = [Math.cos(s.angle)/vn, Math.sin(s.angle)/vn, vs/vn];
   // roll = signed angle from the level-wings reference up to the body up, about fwd
   let side=vcross(f,[0,0,1]);
   if(Math.hypot(side[0],side[1],side[2])>1e-4){
@@ -2444,8 +2453,7 @@ function bakeRadar(){
   radarDirty=false;
 }
 function drawRadar(){
-  radar.style.display=showRadar?"block":"none";
-  document.getElementById("zbar").style.display=showRadar?"block":"none";
+  document.querySelector("#radarBox .rrow").style.display=showRadar?"flex":"none";
   if(!showRadar) return;
   if(radarDirty) bakeRadar();
   const W=radar.width, cs=W/GW;
@@ -2473,6 +2481,66 @@ function drawRadar(){
   document.getElementById("zpip").style.top=(zt*128)+"px";
   const zl=document.getElementById("zlab");
   zl.style.top=(zt*128-4)+"px"; zl.textContent=p.z.toFixed(0);
+}
+
+// ---- attitude ball ---------------------------------------------------------
+// A gyro horizon read from the TRUE body frame, not from the rendered view. The
+// horizon shear saturates past ~40° and gives up entirely at the vertical, so
+// through a loop this ball is the only thing that still tells you which way up
+// you are — and, like a real ADI, it rolls through 180° over the top.
+const adi=document.getElementById("adi"), ag=adi.getContext("2d");
+function drawAdi(){
+  const W=adi.width, H=adi.height, cx=W/2, cy=H/2, R=W/2-8;
+  const s=SHIP, pitchDeg=Math.atan(s.slope)*57.2958, roll=s.roll||0;
+  ag.clearRect(0,0,W,H);
+  ag.save();
+  ag.beginPath(); ag.arc(cx,cy,R,0,6.2832); ag.clip();
+  ag.translate(cx,cy); ag.rotate(roll);
+  const ppd=R/52;                                   // pixels per degree of pitch
+  ag.translate(0, pitchDeg*ppd);
+  const F=R*3;
+  ag.fillStyle="#1d3a63"; ag.fillRect(-F,-F*2,F*2,F*2);          // sky
+  ag.fillStyle="#6a5334"; ag.fillRect(-F,0,F*2,F*2);             // belt plane
+  ag.strokeStyle="#e8f4ff"; ag.lineWidth=1.4;
+  ag.beginPath(); ag.moveTo(-F,0); ag.lineTo(F,0); ag.stroke();
+  ag.lineWidth=1; ag.textAlign="center"; ag.font="600 6px ui-monospace,monospace";
+  for(let d=-90;d<=90;d+=15){
+    if(!d) continue;
+    const y=-d*ppd, major=(d%30===0), w=major?R*0.62:R*0.30;
+    ag.strokeStyle=`rgba(232,244,255,${major?0.8:0.45})`;
+    ag.beginPath(); ag.moveTo(-w/2,y); ag.lineTo(w/2,y); ag.stroke();
+    if(major){ ag.fillStyle="rgba(232,244,255,.8)"; ag.fillText(Math.abs(d), 0, y-2); }
+  }
+  ag.restore();
+  // fixed rig symbol
+  ag.save(); ag.translate(cx,cy);
+  ag.strokeStyle="#ffb347"; ag.lineWidth=1.8; ag.lineCap="round";
+  ag.beginPath(); ag.moveTo(-13,0); ag.lineTo(-5,0); ag.moveTo(5,0); ag.lineTo(13,0);
+  ag.moveTo(0,-3.5); ag.lineTo(0,3.5); ag.stroke();
+  ag.restore();
+  // bezel, bank scale, fixed bank index
+  ag.strokeStyle="rgba(140,190,220,.5)"; ag.lineWidth=1.5;
+  ag.beginPath(); ag.arc(cx,cy,R,0,6.2832); ag.stroke();
+  ag.strokeStyle="rgba(140,190,220,.45)"; ag.lineWidth=1;
+  for(const a of [-60,-45,-30,-15,15,30,45,60]){
+    const t=(a-90)*0.0174533, r0=R, r1=R+(a%30===0?4:2.5);
+    ag.beginPath();
+    ag.moveTo(cx+Math.cos(t)*r0, cy+Math.sin(t)*r0);
+    ag.lineTo(cx+Math.cos(t)*r1, cy+Math.sin(t)*r1); ag.stroke();
+  }
+  ag.fillStyle="#7fd8e8"; ag.beginPath();
+  ag.moveTo(cx,cy-R+2); ag.lineTo(cx-4,cy-R-5); ag.lineTo(cx+4,cy-R-5); ag.closePath(); ag.fill();
+  // bank pointer, riding with the ship
+  ag.save(); ag.translate(cx,cy); ag.rotate(-roll);
+  ag.fillStyle="#ffb347"; ag.beginPath();
+  ag.moveTo(0,-R+3); ag.lineTo(-3.5,-R+9); ag.lineTo(3.5,-R+9); ag.closePath(); ag.fill();
+  ag.restore();
+  // heading, because a ball with no bearing is only half an instrument
+  const hdg=((s.angle*57.2958)%360+360)%360;
+  ag.fillStyle="rgba(6,10,18,.78)"; ag.fillRect(cx-15,H-11,30,10);
+  ag.strokeStyle="rgba(140,190,220,.35)"; ag.lineWidth=1; ag.strokeRect(cx-15.5,H-11.5,31,11);
+  ag.fillStyle="#cfe6ff"; ag.font="700 7px ui-monospace,monospace"; ag.textAlign="center";
+  ag.fillText(hdg.toFixed(0).padStart(3,"0"), cx, H-3.5);
 }
 
 let toastT=0;
@@ -2550,7 +2618,7 @@ function frame(now){
   let dt=(now-last)/1000; last=now; dt=Math.min(dt,0.05);
   if(started) update(dt);
   engine.render();
-  drawRadar(); drawHud(dt,fps);
+  drawRadar(); drawAdi(); drawHud(dt,fps);
   frames++; fpsT+=dt; if(fpsT>=0.5){ fps=Math.round(frames/fpsT); frames=0; fpsT=0; }
   requestAnimationFrame(frame);
 }
