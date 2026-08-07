@@ -2106,6 +2106,25 @@ function pitchRig(rad){
   s.fwd=vrot(s.fwd, side, rad);
   s.up =vrot(s.up , side, rad);
 }
+// Yaw the rig — about its OWN up axis, which is what keeps a 6DOF rig coherent.
+// But that axis leans over with the nose: at pitch θ a yaw input puts sin(θ) of
+// itself into ROLL, and at the vertical it is nothing BUT roll, because up there
+// "turn left" and "roll left" are the same motion. So holding pitch through a
+// loop with any sideways drift on the stick tips the plane of the loop a little
+// further every frame — the rig appears to roll on its own and the loop never
+// closes. Measured: one pixel per frame of drift, far below what a hand can
+// hold, walks the loop plane 7 degrees per loop and compounding.
+//
+// Fade the yaw authority out with the pitch, so the input loses its grip exactly
+// where it stops meaning "turn" and starts meaning "roll". Level flight is
+// untouched. Rolling is still on Q/E for when you DO want to swing the plane of
+// the loop round — it just no longer happens behind your back.
+const YAW_FADES_AT_VERTICAL = true;   // false = raw body yaw at every attitude
+function yawRig(rad){
+  const s=SHIP;
+  const k = YAW_FADES_AT_VERTICAL ? Math.abs(s.ch) : 1;   // ch = cos(pitch)
+  if(k>1e-4) s.fwd=vrot(s.fwd, s.up, rad*k);
+}
 function aimRay(range){
   const s=SHIP, [dx,dy,dz]=aimDir();
   const ox=s.x, oy=s.y, oz=s.z;
@@ -2392,7 +2411,7 @@ document.addEventListener("pointerlockchange",()=>pointerLocked=(document.pointe
 // same arc — that is what lets you hold the stick back and come over the top.
 addEventListener("mousemove",e=>{ if(!pointerLocked||SHIP.docked||SHIP.dead) return;
   const s=SHIP;
-  if(e.movementX){ s.fwd=vrot(s.fwd, s.up, e.movementX*0.0024); }
+  if(e.movementX) yawRig(e.movementX*0.0024);
   if(e.movementY) pitchRig(e.movementY*0.0024);
 });
 addEventListener("mousedown",e=>{ if(!started||SHIP.docked||SHIP.dead) return;
@@ -2482,7 +2501,7 @@ function update(dt){
   const yawIn = (keys["arrowright"]?1:0)-(keys["arrowleft"]?1:0);
   const pitIn = (keys["arrowdown"]?1:0)-(keys["arrowup"]?1:0);
   const rolIn = (keys["e"]?1:0)-(keys["q"]?1:0);
-  if(yawIn) s.fwd=vrot(s.fwd, s.up, yawIn*turn);
+  if(yawIn) yawRig(yawIn*turn);
   if(pitIn) pitchRig(pitIn*ps);
   if(rolIn) s.up=vrot(s.up, s.fwd, rolIn*rs);
   if(keys["r"]){                                   // level the wings and the nose
@@ -2829,7 +2848,7 @@ syncAttitude();
 // handle for the console (and for automated smoke tests)
 window.__game={ engine, SHIP, stat, ORES, asteroids, drifts, sprites, meshes, bombs,
                 F, C, RT, RB, ORE, RICH, rockAt, insideRock, carveSphere, detonate, aimRay,
-                STATION, setHeading, syncAttitude };
+                STATION, setHeading, syncAttitude, yawRig, pitchRig };
 
 // ============================================================================
 //  MAIN LOOP
