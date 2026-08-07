@@ -25,9 +25,10 @@ screenX = W/2 + right * focal/depth
 screenY = horizon - (z - eyeZ) * focal/depth
 ```
 
-`index2.html` (OREBELT — the 6DOF variant of this engine) carries the same rule
-plus a second term for pitch, since a raycaster column is a fixed azimuth and a
-pitched pinhole is not; see `PITCH_FAN_FIX` there.
+`index2.html` (OREBELT — the 6DOF variant of this engine) goes further, because
+a raycaster column is a fixed azimuth and a pitched pinhole's column is not: it
+marches a PANORAMA in angles and resamples the picture out of it, which is a true
+pinhole at any attitude. See the projection note at the top of that file.
 
 Using a different scale per axis is what makes a scene look squashed: the
 horizontal scale used to come from the fov (`(W/2)/tan(fov/2)` = 346 px) while

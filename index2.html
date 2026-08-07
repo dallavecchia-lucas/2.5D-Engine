@@ -514,55 +514,60 @@ const FOGD = 0.016;          // fog density outside …
 const FOGIN = 3.0;           // … multiplied by this inside rock (headlamp falloff)
 const EYE_OFF = 0.0;         // the eye IS the ship
 const RES_W=400, RES_H=225;
-// The rig carries a full 3D orientation (fwd + up), so pitch and roll have no
-// limits and you can fly a complete loop. The RENDERER pitches by a TRUE
-// PERSPECTIVE vertical mapping rather than by shearing the horizon:
+// ---------------------------------------------------------------------------
+//  THE PROJECTION — a 2D illusion with no seam in it
+// ---------------------------------------------------------------------------
+// Not one renderer but two halves that meet in the middle:
 //
-//     row = BH/2 - H*(t - s)/(1 + t*s)      s = tan(pitch), t = rise over run
+//   MARCH      fills a PANORAMA — azimuth across, elevation down, both linear in
+//              ANGLE. It knows the bearing and nothing else: no pitch, no roll,
+//              no field of view, no perspective.
+//   RESAMPLE   asks, for each display pixel, which direction that pixel looks
+//              along, and reads it out of the panorama. Pitch, roll and the
+//              perspective all live here, in a basis of three vectors.
 //
-// A shear is that formula with the (1 + t*s) denominator dropped. It keeps the
-// offset but loses the foreshortening, so pushed past ~50° it magnifies the ground
-// into a thin smeared annulus — which is why it used to be capped, and the cap is
-// what broke the loop: a capped view can never reach the vertical.
+// The split is what buys the illusion. A raycaster's hard constraint is that a
+// raster COLUMN must be a fixed azimuth, because one column is one DDA. That is
+// exactly true of a panorama column at every attitude, and it is true of a
+// PICTURE column only when the nose is level: once pitched, a picture column's
+// ground track slides sideways with height, so no single DDA covers it. The old
+// renderer projected the picture directly and paid for that mismatch — the image
+// spread by 1/|cos pitch|, 2x at 60°, 4x at 75°, unbounded at the vertical, which
+// is the smear you used to get staring down a shaft. Marching angles and then
+// resampling has no such term anywhere: the picture is a true pinhole at every
+// attitude, exactly as a real 3D pipeline would give, and it never needed one.
 //
-// The renderer works in (ch, sh) = (cos, sin) of the pitch rather than in the slope,
-// because the pitch is carried round the FULL CIRCLE, not folded into ±90°. Folding
-// it is the other half of the old bug. A nose that comes over the top can be written
-// two ways — (bearing, pitch) or (bearing+180°, 180°-pitch, roll+180°) — and the
-// naive atan2 decomposition switches between them at the pole. Those two describe
-// the same attitude, but they do NOT render the same, because a column of this
-// raster is a fixed AZIMUTH: flipping the bearing negates the vertical axis and
-// leaves the horizontal one alone, so the picture comes back mirrored. So the
-// decomposition picks whichever branch keeps the bearing continuous, and the pitch
-// is free to run to ±180°. Rows whose ray points backward (there are always two such
-// bands once the pitch is steep) are marched with the direction reversed; see
-// Engine.renderColumns().
-const ROLL_SIGN = -1;        // sign that makes an image rotation match a roll input
-// The horizontal half of that projection is a raycaster's: a raster COLUMN is a
-// fixed azimuth, so its x carries right/fwd. Two things follow.
+// What it costs is resolution, not shape. The panorama is sized per frame to the
+// slice of sky the frustum needs (computePano), at ~1.15 samples per display
+// pixel. Level, that slice is 83°x53° and the sampling is 1:1. Pointed at the
+// pole, the frustum wraps every azimuth, so the same pixel budget spreads over
+// 360° and the picture goes soft horizontally. Soft, never bent.
 //
-// 1. The scale on x has to be the SAME focal length as the scale on the rows, or
-//    the picture is stretched sideways at every angle. The row map above is H px
-//    per world unit at depth 1, so H is this projection's focal length, and the
-//    fan half-width is T = (W/2)/H — NOT tan(fov/2) for some separately authored
-//    fov. Authoring it separately is what made the picture 1.54x too wide.
-//
-// 2. A pitched pinhole wants right/fwd', where fwd' = fwd*ch + up*sh, and a fixed
-//    azimuth can only give right/fwd. They agree at ch=1 and diverge as the nose
-//    comes up or down: on the centre row fwd'/fwd = 1/|ch|, so the image spreads
-//    by 1/|ch| — 2x at 60 deg of pitch, 4x at 75, unbounded at the pole. That is
-//    the smear you get staring straight down. Widening the fan by that same
-//    1/|ch| cancels it on the centre row (see Engine.setupCamera). It cannot be
-//    cancelled on every row at once — each row would need its own fan, i.e. its
-//    own DDA — and past ~63 deg part of the frame is genuinely beyond the pitched
-//    view plane, where nothing can reach. So it is clamped, and rows away from
-//    the middle keep some bend.
-const PITCH_FAN_FIX = true;  // false = leave the fan fixed (old, smeared behaviour)
-const FAN_MIN_CH = 0.34;     // clamp: widen the fan by at most 1/0.34 (~70 deg of pitch)
+// Three things fell out of the change rather than being written:
+//   · the backward/mirrored band is gone — every row of a column marches forward
+//     along that column's azimuth now, at any attitude.
+//   · the pitch decomposition's branch-continuity problem is gone with it. The
+//     march never sees a pitch, so there is nothing to fold at the pole.
+//   · roll is no longer an image rotation, so it costs no oversized raster and
+//     no resampling blur; it is just a basis vector.
+const ROLL_SIGN = -1;        // sign that makes a roll input match the picture
 
 const rnd=(a,b)=>a+Math.random()*(b-a);
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
 const lerp=(a,b,t)=>a+(b-a)*t;
+
+// resample() asks two of these per pixel, so Math.atan2 is far too expensive.
+// Six-term minimax on |z|<=1 plus octant fixups: max error ~1e-5 rad, which at
+// 225px per radian is two thousandths of a pixel.
+function fastAtan2(y,x){
+  const ax=x<0?-x:x, ay=y<0?-y:y;
+  if(ax===0&&ay===0) return 0;
+  const z = ax>=ay ? ay/ax : ax/ay, z2=z*z;
+  let r = z*(0.99997726+z2*(-0.33262347+z2*(0.19354346+z2*(-0.11643287+z2*(0.05265332+z2*-0.0117212)))));
+  if(ax<ay) r=1.5707963267948966-r;
+  if(x<0)   r=3.141592653589793-r;
+  return y<0?-r:r;
+}
 
 // Depth fog is evaluated once per PIXEL, so the exp() goes in a table. Same idea
 // drives the sky panorama below: anything transcendental gets baked up front.
@@ -1213,24 +1218,28 @@ canvas.width=RES_W; canvas.height=RES_H;
 class Engine {
   constructor(){
     this.ctx=canvas.getContext("2d",{alpha:false}); this.ctx.imageSmoothingEnabled=false;
-    // W,H are the DISPLAY and the angular reference — they set the field of view
-    // and never change. BW,BH are the raster the column march actually fills, and
-    // they grow with roll so the rotated image still covers the display without
-    // being scaled up. See setRasterForRoll().
+    // W,H are the DISPLAY. PW,PH are the PANORAMA the column march fills; it is
+    // sized per frame to whatever slice of sky the display's frustum actually
+    // needs. See computePano().
     this.W=RES_W; this.H=RES_H; this.HH=RES_H>>1;
-    this.BW=RES_W; this.BH=RES_H;
-    this.BMAX=Math.ceil(Math.hypot(RES_W,RES_H))+2;      // worst case: the diagonal
+    this.BMAX=Math.ceil(Math.hypot(RES_W,RES_H)*1.15)+2;   // panorama headroom
     const BM=this.BMAX;
-    this.buf=document.createElement("canvas"); this.buf.width=BM; this.buf.height=BM;
-    this.bufCtx=this.buf.getContext("2d");
-    this.img=this.ctx.createImageData(BM,BM);
+    this.PW=RES_W; this.PH=RES_H; this.PS=BM;              // PS = panorama row stride
+    this.ppx=new Uint32Array(BM*BM);        // panorama colour
+    this.pd=new Float32Array(BM*BM);        // panorama depth (HORIZONTAL distance)
+    // the display buffers: colour goes straight out, cdepth is what the mesh and
+    // sprite passes test against
+    this.img=this.ctx.createImageData(RES_W,RES_H);
     this.px=new Uint32Array(this.img.data.buffer);
-    this.cdepth=new Float32Array(BM*BM);
-    this.mdepth=new Float32Array(BM*BM);
-    this.colLo=new Int32Array(BM); this.colHi=new Int32Array(BM);   // per-column visible band
-    // per-frame row tables: vertical tangent and sky elevation, one set per band
-    this.TANF=new Float64Array(BM+2); this.TANB=new Float64Array(BM+2);
-    this.SKYF=new Int32Array(BM+2);   this.SKYB=new Int32Array(BM+2);
+    this.cdepth=new Float32Array(RES_W*RES_H);
+    this.mdepth=new Float32Array(RES_W*RES_H);
+    // per-frame tables: the tangent and sky elevation of each panorama row, and
+    // the direction of each panorama column
+    this.TAN=new Float64Array(BM+2); this.SKYI=new Int32Array(BM+2);
+    this.SEC=new Float64Array(BM+2);        // 1/cos(elevation): horizontal → radial
+    this.COSA=new Float64Array(BM+2); this.SINA=new Float64Array(BM+2);
+    this.AZF=new Float64Array(BM+2);        // azimuth as a 0..1 fraction, for the sky
+    this.bAz=new Float64Array(160);         // scratch: frustum boundary azimuths
     // scratch for the column march's deferred spans (see renderColumns)
     const JN=8;
     this.jC=new Int32Array(JN); this.jF=new Int32Array(JN);
@@ -1238,15 +1247,12 @@ class Engine {
     this.jSX=new Float64Array(JN); this.jSY=new Float64Array(JN); this.jPD=new Float64Array(JN);
     this.jcF=new Float64Array(JN); this.jcC=new Float64Array(JN);
     this.jcT=new Int32Array(JN); this.jFl=new Int32Array(JN);
-    // The rows are H px per world unit at depth 1, so H IS the focal length; the
-    // fan has to be derived from it rather than authored as its own fov, or the
-    // two axes disagree — (W/2)/tan(60/2) = 346px across against 225px down, i.e.
-    // every world unit 1.54x wider than it was tall. T0 is that fan at ch=1; the
-    // fan actually used is widened with pitch per frame in setupCamera().
-    this.focal=this.H;                       // px per world unit at depth 1, BOTH axes
-    this.T0=(this.W/2)/this.focal;           // ray-fan half-width, level
-    this.T=this.T0;
-    this.fov=2*Math.atan(this.T0);           // horizontal fov, derived — not authored
+    // ONE focal length, both axes, and now it is the DISPLAY's — the panorama has
+    // no focal length at all, being angles. 53.1 deg vertical, 83.3 horizontal.
+    this.focal=this.H;                       // display px per world unit at depth 1
+    this.fov=2*Math.atan((this.W/2)/this.focal);
+    // az/el extent of the panorama, filled in per frame
+    this.az0=0; this.dAz=1; this.el0=0; this.dEl=1;
     // pre-rendered corner darkening, composited in one cheap drawImage per frame
     this.vig=document.createElement("canvas"); this.vig.width=RES_W; this.vig.height=RES_H;
     (()=>{ const g=this.vig.getContext("2d");
@@ -1260,68 +1266,102 @@ class Engine {
     this.meshes=meshes; this.sprites=sprites;
     this.camInside=false; this.shake=0; this.time=0; this.flash=0;
   }
-  // ---- the vertical projection ---------------------------------------------
+  // ---- the panorama --------------------------------------------------------
   //
-  // A band is a run of rows whose rays all point the same way horizontally. Inside
-  // one, (cb, sb) is the pitch the band sees and rows are LOCAL — the band marching
-  // backward numbers its rows from the bottom up, which is what keeps "farther away
-  // means closer to the middle" true and leaves the span logic alone. The whole
-  // screen is band A = (ch, sh) plus band B = (-ch, sh); either can be empty.
+  // The march paints a slice of SKY, not a picture: column j is the azimuth
+  // az0 + (j+0.5)*dAz, row i the elevation el0 - (i+0.5)*dEl, both linear in
+  // ANGLE. That is the one parametrisation a column-per-DDA raycaster can fill
+  // (a column is a fixed azimuth, which is exactly what one DDA walks) and which
+  // also has no degenerate direction — straight down is just the bottom row,
+  // not a division by zero. The picture is then resampled out of it by
+  // resample(), which is where the camera's pitch, roll and perspective live.
   //
-  //   local row  <- tangent t:   r = BH/2 - H*(t*cb - sb)/(cb + t*sb)
-  //   tangent    <- local row:   t = (k*cb + sb)/(cb - k*sb),  k = (BH/2 - r)/H
+  // Consequences worth knowing:
+  //   · no band split. Every row of a column marches forward along that column's
+  //     azimuth, at every attitude, so the backward/mirrored band is gone.
+  //   · pitch does not appear in the march AT ALL. Neither does roll.
+  //   · the row map is monotone over the whole range with no "behind the view
+  //     plane" case, because an elevation is never behind anything.
   //
-  // cb + t*sb <= 0 means the point is behind the view plane. It leaves through
-  // whichever edge that band's tangent range escapes through, so the map stays
-  // monotone over the whole extended range and the march's floorLimit/ceilLimit
-  // bookkeeping needs no special case.
-  rowF(t){                       // raster row, for the band the screen centre is in
-    const c=this.cam, HB=this.BH*0.5, H=this.H;
-    const mir=c.ch<0, cb=mir?-c.ch:c.ch, sb=c.sh;
-    const dd=cb+t*sb;
-    const v = dd<=1e-9 ? (sb>0?1e7:-1e7) : HB-H*(t*cb-sb)/dd;
-    return mir ? this.BH-v : v;
-  }
-  vpF(t){ const c=this.cam; return (c.ch<0?-c.ch:c.ch)+t*c.sh; }   // >0 = in front
-  // Bake one band's row table: TAN[r] is the tangent seen at local row r, SKYI[r]
-  // the sky elevation. Both were per-pixel divides and an atan before.
-  buildBand(cb, sb, TAN, SKYI){
-    const HB=this.BH*0.5, H=this.H, n=this.BH+1;
-    for(let r=0;r<=n;r++){
-      const k=(HB-r)/H;
-      const t=(k*cb+sb)/(cb-k*sb);
-      TAN[r]=t;
-      // elevation as a 12-bit index. The panorama wants SKY_EL=256 of them (>>4)
-      // but the star hash wants finer-than-a-pixel steps, the same way azimuth is
-      // finer than a column — otherwise the stars are glued to the raster and slide
-      // with the view instead of staying put in the sky.
-      const e=(0.5-Math.atan(t)*0.3183098861837907)*4096;   // 1/PI
-      SKYI[r]= e<=0?0 : e>=4095?4095 : e|0;
+  //   row  <- tangent:  i = (el0 - atan(t))/dEl - 0.5
+  //   tangent <- row:   t = tan(el0 - (i+0.5)*dEl)
+  //
+  // Size the panorama to the slice the display's frustum actually needs, and lay
+  // its rows and columns out at (a little over) the display's own angular
+  // density. Looking level that is an 83x53 deg slice at ~1.15 samples per pixel;
+  // looking straight down the frustum wraps the pole, so it becomes the full 360
+  // of azimuth over a shallow band of elevation — same pixel budget, spread
+  // differently. That spreading is the ONLY thing that degrades near the pole,
+  // and it degrades as blur, never as distortion.
+  computePano(){
+    const W=this.W, H=this.H, f=this.focal, BM=this.BMAX;
+    const fw=this.cam.fwd, rt=this.cam.right, up=this.cam.up;
+    const hw=W/2, hh=H/2, bAz=this.bAz;
+    let elMin=1e9, elMax=-1e9, n=0, pole=false;
+    // walk the frustum's rim: az and el can only turn round in the interior at a
+    // pole, and the pole test below catches that
+    const N=32;
+    for(let k=0;k<N;k++){
+      const s=k/N*4, side=s|0, u=s-side;
+      let ux,uy;
+      if(side===0){ ux=-hw+u*W; uy=hh; }
+      else if(side===1){ ux=hw; uy=hh-u*H; }
+      else if(side===2){ ux=hw-u*W; uy=-hh; }
+      else { ux=-hw; uy=-hh+u*H; }
+      const dx=fw[0]*f+rt[0]*ux+up[0]*uy;
+      const dy=fw[1]*f+rt[1]*ux+up[1]*uy;
+      const dz=fw[2]*f+rt[2]*ux+up[2]*uy;
+      const el=Math.atan2(dz,Math.sqrt(dx*dx+dy*dy));
+      if(el<elMin) elMin=el; if(el>elMax) elMax=el;
+      bAz[n++]=Math.atan2(dy,dx);
     }
-  }
-
-  // Size the raster to the bounding box of the DISPLAY rect rotated by -roll, and
-  // work out, per column, which rows of it actually land on screen. Painting only
-  // that band keeps the pixel count equal to the display area at every roll angle,
-  // so a barrel roll costs nothing extra and — crucially — needs no zoom.
-  setRasterForRoll(roll){
-    const W=this.W, H=this.H, BM=this.BMAX;
-    const c=Math.cos(roll), s=Math.sin(roll), ac=Math.abs(c), as=Math.abs(s);
-    const bw=Math.min(BM, Math.ceil(W*ac+H*as)+2), bh=Math.min(BM, Math.ceil(W*as+H*ac)+2);
-    this.BW=bw; this.BH=bh;
-    const lo=this.colLo, hi=this.colHi, hw=W/2, hh=H/2, cx=bw/2, cy=bh/2;
-    for(let x=0;x<bw;x++){
-      const qx=x+0.5-cx;
-      let a=-1e9, b=1e9, dead=false;
-      if(as>1e-6){ const p=(qx*c-hw)/s, q=(qx*c+hw)/s;
-        a=Math.max(a,Math.min(p,q)); b=Math.min(b,Math.max(p,q)); }
-      else if(Math.abs(qx*c)>hw) dead=true;
-      if(ac>1e-6){ const p=(-hh-qx*s)/c, q=(hh-qx*s)/c;
-        a=Math.max(a,Math.min(p,q)); b=Math.min(b,Math.max(p,q)); }
-      else if(Math.abs(qx*s)>hh) dead=true;
-      if(dead||a>b){ lo[x]=0; hi[x]=0; continue; }
-      lo[x]=Math.max(0, Math.floor(cy+a)-1);       // 1px pad: no hairline at the edge
-      hi[x]=Math.min(bh, Math.ceil(cy+b)+1);
+    // does the frustum swallow a pole? then every azimuth is in shot
+    for(const pz of [1,-1]){
+      const depth=fw[2]*pz;
+      if(depth<=1e-6) continue;
+      const ux=f*(rt[2]*pz)/depth, uy=f*(up[2]*pz)/depth;
+      if(ux>=-hw&&ux<=hw&&uy>=-hh&&uy<=hh){ pole=true; if(pz>0) elMax=Math.PI/2; else elMin=-Math.PI/2; }
+    }
+    const PAD=3/f;                                  // 3 display pixels of margin
+    elMin-=PAD; elMax+=PAD;
+    if(elMin<-1.5706) elMin=-1.5706;
+    if(elMax> 1.5706) elMax= 1.5706;
+    let azStart, azSpan;
+    if(pole){ azStart=-Math.PI; azSpan=2*Math.PI; }
+    else {
+      // smallest arc holding every rim azimuth = the complement of the widest gap
+      const a=Array.prototype.slice.call(bAz,0,n).sort((p,q)=>p-q);
+      let gap=-1, gi=0;
+      for(let i=0;i<n;i++){
+        const d=(i===n-1) ? (a[0]+2*Math.PI-a[i]) : (a[i+1]-a[i]);
+        if(d>gap){ gap=d; gi=i; }
+      }
+      azStart=a[(gi+1)%n]-PAD; azSpan=2*Math.PI-gap+2*PAD;
+      if(azSpan>2*Math.PI){ azStart=-Math.PI; azSpan=2*Math.PI; }
+    }
+    const OVER=1.15;                                // samples per display pixel
+    const elSpan=Math.max(1e-3, elMax-elMin);
+    this.PW=Math.max(8, Math.min(BM, Math.ceil(azSpan*f*OVER)));
+    this.PH=Math.max(8, Math.min(BM, Math.ceil(elSpan*f*OVER)));
+    this.az0=azStart; this.dAz=azSpan/this.PW;
+    this.el0=elMax;   this.dEl=elSpan/this.PH;
+    // row tables: tangent for the march, elevation index for the sky
+    const TAN=this.TAN, SKYI=this.SKYI, SEC=this.SEC, el0=this.el0, dEl=this.dEl;
+    for(let i=0;i<=this.PH;i++){
+      let el=el0-(i+0.5)*dEl;
+      if(el> 1.5707) el= 1.5707;                    // keep tan finite at the poles
+      if(el<-1.5707) el=-1.5707;
+      const t=Math.tan(el);
+      TAN[i]=t; SEC[i]=Math.sqrt(1+t*t);
+      const e=(0.5-el*0.3183098861837907)*4096;     // 1/PI
+      SKYI[i]= e<=0?0 : e>=4095?4095 : e|0;
+    }
+    // column tables: the 2D ray each column marches, and its sky azimuth
+    const COSA=this.COSA, SINA=this.SINA, AZF=this.AZF, az0=this.az0, dAz=this.dAz;
+    for(let j=0;j<this.PW;j++){
+      const az=az0+(j+0.5)*dAz;
+      COSA[j]=Math.cos(az); SINA[j]=Math.sin(az);
+      let fr=az*0.15915494309; AZF[j]=fr-Math.floor(fr);
     }
   }
   get eyeZ(){ return this.cam.z; }
@@ -1350,12 +1390,24 @@ class Engine {
       const pa=Math.atan2(s.sh,s.ch)*0.62-this.tpDown;
       cam.angle=s.angle; cam.ch=Math.cos(pa); cam.sh=Math.sin(pa); cam.roll=s.roll;
     }
-    // Widen the fan by 1/|ch| so the centre row's magnification is the pinhole's
-    // rather than the azimuth's — the pitch half of the distortion note up by
-    // ROLL_SIGN. A no-op at level flight (ch=1), so nothing changes until the
-    // nose does. The fan gets wider, not the raster: same column count, same
-    // cost, at the price of horizontal detail as the pitch steepens.
-    this.T = PITCH_FAN_FIX ? this.T0/Math.max(Math.abs(cam.ch), FAN_MIN_CH) : this.T0;
+    // The camera's full orientation, as three vectors. This is the ONLY place the
+    // attitude enters the renderer now: resample() and the mesh/sprite passes
+    // project with it directly, the way a real camera does, so pitch and roll are
+    // basis vectors rather than raster tricks and neither has a limit or a seam.
+    //
+    // Built from the engine's own (bearing, ch/sh, roll) rather than from the raw
+    // body frame, so the picture keeps the screen sense the rest of the game is
+    // written against: vcross(up,fwd) is this engine's screen-RIGHT — the body's
+    // left — and cam.roll already carries ROLL_SIGN. Reconstructing from the raw
+    // frame instead would be a mirror of that, and would roll the view against
+    // the attitude indicator and the stick.
+    {
+      const ca=Math.cos(cam.angle), sa=Math.sin(cam.angle);
+      const fv=[ca*cam.ch, sa*cam.ch, cam.sh];
+      let uv=[-ca*cam.sh, -sa*cam.sh, cam.ch];        // level reference for this branch
+      if(cam.roll) uv=vrot(uv, fv, cam.roll);
+      cam.fwd=fv; cam.up=uv; cam.right=vcross(uv,fv);
+    }
     // "am I inside the rock?" — the ray march may only reveal tunnels when it is
     const fd=s.fwd;
     this.camInside = insideRock(cam.x,cam.y,cam.z) || insideRock(cam.x+fd[0]*0.8,cam.y+fd[1]*0.8,cam.z+fd[2]*0.8);
@@ -1372,26 +1424,53 @@ class Engine {
   render(){
     this.time=performance.now()*0.001;
     this.setupCamera();
-    this.setRasterForRoll(this.cam.roll||0);
-    this.renderColumns();
-    this.renderSprites();
-    this.renderMeshes();
-    this.bufCtx.putImageData(this.img,0,0,0,0,this.BW,this.BH);
+    this.computePano();        // which slice of sky the frustum needs
+    this.renderColumns();      // march it, in angles
+    this.resample();           // → the display, in perspective
+    this.renderSprites();      // these two now draw straight into the display,
+    this.renderMeshes();       //   with a true pinhole projection
     this.blit();
     this.overlay();
   }
-  blit(){
-    const ctx=this.ctx,W=this.W,H=this.H,roll=this.cam.roll||0,BW=this.BW,BH=this.BH;
-    ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
-    if(!roll){ ctx.drawImage(this.buf,0,0,BW,BH,0,0,BW,BH); }
-    else {
-      // 1:1 — the raster was already grown to cover the rotated display, so there
-      // is nothing to scale. The old cover-fit zoom ballooned the picture to 2x
-      // and back twice per barrel roll.
-      ctx.save(); ctx.translate(W/2,H/2); ctx.rotate(roll);
-      ctx.drawImage(this.buf, 0,0,BW,BH, -BW/2,-BH/2,BW,BH);
-      ctx.restore();
+
+  // ---- panorama → display --------------------------------------------------
+  // Every display pixel asks which direction it looks along and reads that
+  // direction out of the panorama. Because the question is asked in DIRECTIONS,
+  // the answer is a correct perspective image at any attitude — the pitch, the
+  // roll and the perspective all live in these five lines of ray setup, and none
+  // of them can smear the picture, because none of them touch the march.
+  resample(){
+    const W=this.W, H=this.H, f=this.focal;
+    const fw=this.cam.fwd, rt=this.cam.right, up=this.cam.up;
+    const px=this.px, cd=this.cdepth, ppx=this.ppx, pd=this.pd, PS=this.PS;
+    const PW=this.PW, PH=this.PH;
+    const iAz=1/this.dAz, iEl=1/this.dEl, az0=this.az0, el0=this.el0;
+    const TAU=6.283185307179586;
+    const fx=fw[0]*f, fy=fw[1]*f, fz=fw[2]*f;
+    for(let y=0;y<H;y++){
+      const uy=(H*0.5-y-0.5);
+      let bx=fx+up[0]*uy, by=fy+up[1]*uy, bz=fz+up[2]*uy;
+      let dx=bx+rt[0]*(0.5-W*0.5), dy=by+rt[1]*(0.5-W*0.5), dz=bz+rt[2]*(0.5-W*0.5);
+      const row=y*W;
+      for(let x=0;x<W;x++, dx+=rt[0], dy+=rt[1], dz+=rt[2]){
+        const hor=Math.sqrt(dx*dx+dy*dy);
+        const az=fastAtan2(dy,dx), el=fastAtan2(dz,hor);
+        let a=az-az0; if(a<0) a+=TAU; else if(a>=TAU) a-=TAU;
+        let j=(a*iAz)|0;            if(j<0) j=0; else if(j>=PW) j=PW-1;
+        let i=((el0-el)*iEl)|0;     if(i<0) i=0; else if(i>=PH) i=PH-1;
+        const s=i*PS+j, o=row+x;
+        px[o]=ppx[s];
+        // the panorama measures depth radially, because it has no forward axis to
+        // measure along; the mesh and sprite passes want depth along the camera's
+        // forward, so convert on the way out — d·fwd is f by construction
+        cd[o]=pd[s]*f/Math.sqrt(hor*hor+dz*dz);
+      }
     }
+  }
+
+  blit(){
+    const ctx=this.ctx,W=this.W,H=this.H;
+    ctx.putImageData(this.img,0,0);
     ctx.drawImage(this.vig,0,0);
     if(this.flash>0){ ctx.fillStyle=`rgba(255,232,190,${Math.min(.75,this.flash)})`; ctx.fillRect(0,0,W,H); }
   }
@@ -1450,54 +1529,27 @@ class Engine {
   // ceiling). Two jobs cover the normal "rock against stars" view; the budget
   // caps runaway splits, and an undeferred span falls back to sky.
   //
-  // Steep pitch splits each column in TWO bands. The horizontal component of the ray
-  // at row y is ch - k*sh (k = the row's offset from centre in screen heights); where
-  // that changes sign the rays turn round and look BACKWARD over the pole, which is
-  // simply true — at 70° down the bottom of the screen really is behind you. Band A
-  // marches along the bearing, band B against it, numbering its rows from the bottom
-  // (r = BH - y) so the "farther away means nearer the middle" ordering the span
-  // logic depends on still holds — which is why it is the SAME code with the pixel
-  // stride flipped. Below ~63° of pitch the split is off screen and there is only one
-  // band, at no extra cost.
+  // There is no band split any more, and no pitch. Every column is one azimuth
+  // and every row of it marches forward along that azimuth, whatever the nose is
+  // doing — the backward band existed only because the old rows were a pitched
+  // perspective, and these rows are elevations.
   renderColumns(){
-    const p=this.cam, BW=this.BW, BH=this.BH, S=this.BMAX, cLo=this.colLo, cHi=this.colHi;
-    const ch=p.ch, sh=p.sh, cosA=Math.cos(p.angle), sinA=Math.sin(p.angle);
-    let split=-1;
-    if(sh> 1e-9) split=Math.floor(BH*0.5-this.H*ch/sh)+1;   // band A is BELOW it
-    if(sh<-1e-9) split=Math.ceil (BH*0.5-this.H*ch/sh);     // band A is ABOVE it
-    const two = split>0 && split<BH;
-    // with no split the whole raster is one band — A normally, B once the nose is
-    // past the vertical and the view is looking back over its own shoulder
-    if(two||ch>=0) this.buildBand( ch, sh, this.TANF, this.SKYF);
-    if(two||ch< 0) this.buildBand(-ch, sh, this.TANB, this.SKYB);
-    for(let x=0;x<BW;x++){
-      const yLo=cLo[x], yHi=cHi[x];
-      if(yHi<=yLo) continue;                       // this column misses the display
-      let aLo=0, aHi=0, bLo=0, bHi=0;
-      if(two){
-        if(sh<0){ aLo=yLo; aHi=Math.min(yHi,split); bLo=Math.max(yLo,split); bHi=yHi; }
-        else    { aLo=Math.max(yLo,split); aHi=yHi; bLo=yLo; bHi=Math.min(yHi,split); }
-      } else if(ch>=0){ aLo=yLo; aHi=yHi; }
-      else            { bLo=yLo; bHi=yHi; }
-      if(aHi>aLo) this.marchBand(x, aLo, aHi, cosA, sinA, ch, sh, this.TANF, this.SKYF, x, S);
-      // mirrored rows land at (BH-r)*S+x, i.e. base + r*stride with stride = -S
-      if(bHi>bLo) this.marchBand(x, BH-bHi+1, BH-bLo+1, -cosA, -sinA, -ch, sh, this.TANB, this.SKYB, BH*S+x, -S);
-    }
+    const PW=this.PW, PH=this.PH, PS=this.PS, COSA=this.COSA, SINA=this.SINA;
+    for(let x=0;x<PW;x++) this.marchColumn(x, PH, COSA[x], SINA[x], x, PS);
   }
 
-  // One band of one column. Rows are LOCAL to the band: band A uses raster rows
-  // directly (base = x, stride = S), band B mirrored ones (base = BH*S + x,
-  // stride = -S). Everything else is the original march.
-  marchBand(x, rLo, rHi, cosA, sinA, cb, sb, TAN, SKYI, base, stride){
-    const p=this.cam, RW=this.W, H=this.H, eyeZ=this.eyeZ;
-    const BW=this.BW, T=this.T;
-    const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.px, cd=this.cdepth;
-    const HB=this.BH*0.5;
-    // row from tangent, clamped into this band. Past the view plane the point is
-    // behind the camera, and it leaves through the edge this band's t runs off.
-    const rowOf=t=>{ const d=cb+t*sb;
-      if(d<=1e-9) return sb<0?rLo:rHi;
-      const v=HB-H*(t*cb-sb)/d; return v<rLo?rLo : v>rHi?rHi : (v|0); };
+  // One column of the panorama: rows rLo..rHi of azimuth (rdx,rdy), written at
+  // base + row*stride. Everything below here is the original march, unchanged
+  // except that it reads its rows out of an elevation table.
+  marchColumn(x, rHi, rdx, rdy, base, stride){
+    const p=this.cam, eyeZ=this.eyeZ, rLo=0;
+    const TAN=this.TAN, SKYI=this.SKYI;
+    const flr=TEXTURES.floor, ceilT=TEXTURES.ceil, wallT=TEXTURES.wall, pxA=this.ppx, cd=this.pd;
+    const el0=this.el0, iEl=1/this.dEl, SEC=this.SEC;
+    // row from tangent. Monotone over the whole real line, no exceptions: an
+    // elevation is never behind the camera, so the old view-plane case is gone.
+    const rowOf=t=>{ const v=(el0-Math.atan(t))*iEl-0.5;   // row i is centred on el0-(i+.5)dEl
+      return v<rLo?rLo : v>rHi?rHi : (v|0); };
     const FOGPX=0xFF000000|(FOG[2]<<16)|(FOG[1]<<8)|FOG[0];
     const camIn=this.camInside;
     const jC=this.jC, jF=this.jF, jMX=this.jMX, jMY=this.jMY, jSX=this.jSX, jSY=this.jSY,
@@ -1505,13 +1557,15 @@ class Engine {
     const MAXJOB=jC.length;
 
     {
-      const camX=(2*(x+0.5)-BW)/RW, rdx=cosA-sinA*T*camX, rdy=sinA+cosA*T*camX;
+      // (rdx,rdy) is a UNIT 2D direction now, so the DDA's dist is true horizontal
+      // distance rather than a distance to a camera plane — there is no camera
+      // plane here, and nothing to fisheye-correct.
       const ddx=Math.abs(1/rdx), ddy=Math.abs(1/rdy);
       const mx0=p.x|0, my0=p.y|0;
       let stx,sty,sdx0,sdy0;
       if(rdx<0){stx=-1; sdx0=(p.x-mx0)*ddx;} else {stx=1; sdx0=(mx0+1-p.x)*ddx;}
       if(rdy<0){sty=-1; sdy0=(p.y-my0)*ddy;} else {sty=1; sdy0=(my0+1-p.y)*ddy;}
-      let rayAf=Math.atan2(rdy,rdx)*0.15915494; rayAf-=Math.floor(rayAf);
+      const rayAf=this.AZF[x];
 
       // --- what bounds the space inside the camera's own cell ---
       let iF=NOFLOOR, iC=SKY, iFT=0, iCave=false, iIn=camIn;
@@ -1579,7 +1633,7 @@ class Engine {
               if(curCave) c=this.shade(c,0.72);
               else { const sh=shadowAt(wx,wy); if(sh<1) c=this.shade(c,sh); }
               const i=base+y*stride;
-              pxA[i]=this.fog(c, rd*fk); cd[i]=rd;
+              pxA[i]=this.fog(c, rd*fk); cd[i]=rd*SEC[y];
             }
             if(yFar<floorLimit) floorLimit=yFar;
           }
@@ -1601,7 +1655,7 @@ class Engine {
               const wx=p.x+rdx*rd, wy=p.y+rdy*rd;
               const i=base+y*stride;
               pxA[i]=this.fog(this.shade(this.tap(ctex,(wx*TEX|0)&(TEX-1),(wy*TEX|0)&(TEX-1)),cshd), rd*fk);
-              cd[i]=rd;
+              cd[i]=rd*SEC[y];
             }
             if(bot>ceilLimit) ceilLimit=bot;
           }
@@ -1620,7 +1674,7 @@ class Engine {
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
                 const i=base+y*stride;
-                pxA[i]=this.fog(c,dist); cd[i]=dist;
+                pxA[i]=this.fog(c,dist); cd[i]=dist*SEC[y];
               }
             }
             // keep the span on this job's side of the slab; defer the other one
@@ -1658,7 +1712,7 @@ class Engine {
                 const t=this.tap(wtex,texX,(Math.floor(z*TEX)&(TEX-1)));
                 const c=(mouth && z>mLo && z<mHi) ? this.shade(t,0.12) : this.shade(t,shd);
                 const i=base+y*stride;
-                pxA[i]=this.fog(c,fd); cd[i]=dist;
+                pxA[i]=this.fog(c,fd); cd[i]=dist*SEC[y];
               }
               if(a<floorLimit) floorLimit=a;
             }
@@ -1675,7 +1729,7 @@ class Engine {
                 const z=eyeZ+dist*TAN[y];
                 const i=base+y*stride;
                 pxA[i]=this.fog(this.shade(this.tap(wallT[rWT],texX,(Math.floor(z*TEX)&(TEX-1))),0.55),fd);
-                cd[i]=dist;
+                cd[i]=dist*SEC[y];
               }
               if(b>ceilLimit) ceilLimit=b;
             }
@@ -1715,41 +1769,38 @@ class Engine {
   }
 
   // ---- billboard sprites ---------------------------------------------------
+  // Straight pinhole into the display now: a square in world units projects to a
+  // square on screen at every attitude, so the old "width stays the unpitched
+  // angular size" compromise is gone with the thing it was compensating for.
+  // They are screen-aligned, which for round gems and puffs is what you want
+  // through a barrel roll anyway.
   renderSprites(){
-    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, T=this.T;
-    const BW=this.BW, BH=this.BH, S=this.BMAX;
-    // march along the bearing, or against it once the nose is past the vertical
-    const sg=p.ch<0?-1:1;
-    const dirX=sg*Math.cos(p.angle),dirY=sg*Math.sin(p.angle), pxX=-dirY*T, pxY=dirX*T;
-    const invDet=1/(pxX*dirY-dirX*pxY);
+    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, f=this.focal;
+    const fw=p.fwd, rt=p.right, up=p.up;
     this.sprites.sort((a,b)=>((p.x-b.x)**2+(p.y-b.y)**2)-((p.x-a.x)**2+(p.y-a.y)**2));
-    const cd=this.cdepth;
+    const cd=this.cdepth, px=this.px;
     for(const s of this.sprites){
-      const dx=s.x-p.x, dy=s.y-p.y;
-      const tX=invDet*(dirY*dx-dirX*dy), tY=invDet*(-pxY*dx+pxX*dy);
-      if(tY<=0.2||tY>70) continue;
-      const sx=(BW/2 + (tX/tY)*(W/2))|0;
-      // in the mirrored band the world is drawn upside down, so the billboard's
-      // world-top can land BELOW its world-bottom; keep raster order and flip V
-      const yA=this.rowF((s.z-s.h/2-eyeZ)/tY), yB=this.rowF((s.z+s.h/2-eyeZ)/tY);
-      const inv=yA<yB, topY=inv?yA:yB, botY=inv?yB:yA;
-      const size=botY-topY; if(size<1||size>BH*8) continue;
-      // width stays the unpitched angular size — the perspective stretches the
-      // billboard vertically near the pole, and matching that sideways would smear it
-      const wide=s.h*H/tY, half=wide/2, left=sx-half, invS=TEX/wide, invSy=TEX/size;
-      const x0=Math.max(0,left|0), x1=Math.min(BW,(sx+half)|0), y0=Math.max(0,topY|0), y1=Math.min(BH,botY|0);
+      const dx=s.x-p.x, dy=s.y-p.y, dz=s.z-eyeZ;
+      const depth=dx*fw[0]+dy*fw[1]+dz*fw[2];
+      if(depth<=0.2||depth>70) continue;
+      const inv=f/depth;
+      const cx=W*0.5+(dx*rt[0]+dy*rt[1]+dz*rt[2])*inv;
+      const cy=H*0.5-(dx*up[0]+dy*up[1]+dz*up[2])*inv;
+      const size=s.h*inv; if(size<1||size>H*8) continue;
+      const half=size*0.5, left=cx-half, top=cy-half, invS=TEX/size;
+      const x0=Math.max(0,left|0), x1=Math.min(W,(cx+half)|0);
+      const y0=Math.max(0,top|0),  y1=Math.min(H,(cy+half)|0);
       const alpha=s.a===undefined?1:s.a;
-      for(let stripe=x0;stripe<x1;stripe++){
-        const texX=((stripe-left)*invS)|0; if(texX<0||texX>=TEX) continue;
-        for(let y=y0;y<y1;y++){ let texY=((y-topY)*invSy)|0; if(texY<0||texY>=TEX) continue;
-          if(inv) texY=TEX-1-texY;
-          if(tY>=cd[y*S+stripe]+0.15) continue;
+      for(let sx=x0;sx<x1;sx++){
+        const texX=((sx-left)*invS)|0; if(texX<0||texX>=TEX) continue;
+        for(let y=y0;y<y1;y++){ const texY=((y-top)*invS)|0; if(texY<0||texY>=TEX) continue;
+          const idx=y*W+sx;
+          if(depth>=cd[idx]+0.15) continue;
           const c=this.tap(s.tex,texX,texY); const ca=(c>>>24);
           if(ca<12) continue;
           const k=(ca/255)*alpha;
-          const idx=y*S+stripe, o=this.px[idx];
-          const src=this.fog(c, tY*0.55);
-          this.px[idx]=0xFF000000
+          const o=px[idx], src=this.fog(c, depth*0.55);
+          px[idx]=0xFF000000
             | (this.clamp8(((o>>16)&0xFF)*(1-k)+((src>>16)&0xFF)*k)<<16)
             | (this.clamp8(((o>>8)&0xFF)*(1-k)+((src>>8)&0xFF)*k)<<8)
             |  this.clamp8((o&0xFF)*(1-k)+(src&0xFF)*k);
@@ -1760,19 +1811,15 @@ class Engine {
 
   // ---- 3D polygon meshes ---------------------------------------------------
   renderMeshes(){
-    // Reset per-pixel mesh depth, but only the rows in use — the raster is a
-    // sub-rect of a diagonal-sized buffer, so a blanket fill clears 2.3x too much.
-    { const S=this.BMAX, bw=this.BW, md=this.mdepth;
-      for(let y=0;y<this.BH;y++) md.fill(1e30, y*S, y*S+bw); }
-    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, T=this.T;
-    const BW=this.BW, sg=p.ch<0?-1:1;
-    const dirX=sg*Math.cos(p.angle),dirY=sg*Math.sin(p.angle);
+    this.mdepth.fill(1e30);
+    const p=this.cam, W=this.W, H=this.H, eyeZ=this.eyeZ, f=this.focal;
+    const fw=p.fwd, rt=p.right, up=p.up;
     const LX=0.42,LY=-0.30,LZ=0.86, LL=Math.hypot(LX,LY,LZ);
     const tris=[];
     for(const m of this.meshes){
       if(m.hidden) continue;
       const cdx=m.pos[0]-p.x, cdy=m.pos[1]-p.y, cdz=m.pos[2]-eyeZ;
-      const cDepth=cdx*dirX+cdy*dirY;
+      const cDepth=cdx*fw[0]+cdy*fw[1]+cdz*fw[2];
       const cr=(m.cullR||2)*m.scale;
       if(cDepth<-cr-1) continue;
       const cDist=Math.hypot(cdx,cdy,cdz);
@@ -1786,16 +1833,18 @@ class Engine {
         const wx=m.pos[0]+R[0]*lx+R[1]*ly+R[2]*lz;
         const wy=m.pos[1]+R[3]*lx+R[4]*ly+R[5]*lz;
         const wz=m.pos[2]+R[6]*lx+R[7]*ly+R[8]*lz;
-        const dx=wx-p.x, dy=wy-p.y, depth=dx*dirX+dy*dirY, right=-dx*dirY+dy*dirX;
-        const t=(wz-eyeZ)/depth;
-        // near plane in BOTH senses: in front of the camera horizontally, and in
-        // front of the pitched view plane. Past the latter the row runs to infinity.
-        return { wx,wy,wz, depth, vp:this.vpF(t),
-                 sx:BW/2 + right/(T*depth)*(W/2), sy:this.rowF(t) };
+        // one pinhole, one near plane — the second "in front of the pitched view
+        // plane" test is gone because there is no pitched view plane any more
+        const dx=wx-p.x, dy=wy-p.y, dz=wz-eyeZ;
+        const depth=dx*fw[0]+dy*fw[1]+dz*fw[2];
+        const inv=f/depth;
+        return { wx,wy,wz, depth,
+                 sx:W*0.5+(dx*rt[0]+dy*rt[1]+dz*rt[2])*inv,
+                 sy:H*0.5-(dx*up[0]+dy*up[1]+dz*up[2])*inv };
       });
       for(const fc of m.faces){
         let clipped=false;
-        for(const ii of fc.i){ if(V[ii].depth<=0.25||V[ii].vp<=0.06){ clipped=true; break; } }
+        for(const ii of fc.i){ if(V[ii].depth<=0.25){ clipped=true; break; } }
         if(clipped) continue;
         const a=V[fc.i[0]],b=V[fc.i[1]],c=V[fc.i[2]];
         const nx=(b.wy-a.wy)*(c.wz-a.wz)-(b.wz-a.wz)*(c.wy-a.wy);
@@ -1820,7 +1869,7 @@ class Engine {
   // re-evaluated per pixel — a big flat face (a station solar wing filling half
   // the screen) was costing three multiplies per pixel for no reason.
   fillTri(a,b,c,col,glow){
-    const W=this.BW,H=this.BH,S=this.BMAX;
+    const W=this.W,H=this.H,S=this.W;
     const minX=Math.max(0,Math.floor(Math.min(a.sx,b.sx,c.sx))), maxX=Math.min(W-1,Math.ceil(Math.max(a.sx,b.sx,c.sx)));
     const minY=Math.max(0,Math.floor(Math.min(a.sy,b.sy,c.sy))), maxY=Math.min(H-1,Math.ceil(Math.max(a.sy,b.sy,c.sy)));
     if(maxX<minX||maxY<minY) return;
